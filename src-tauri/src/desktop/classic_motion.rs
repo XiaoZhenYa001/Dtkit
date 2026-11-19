@@ -278,14 +278,18 @@ pub(crate) fn set_visible(window: &WebviewWindow, show: bool) -> Result<(), Stri
     } else {
         24.0 * window.scale_factor().unwrap_or(1.0)
     };
-    // Prepare the native opacity before ShowWindow so its first frame is transparent.
-    if let Err(error) = paint(window, rest, from, travel) {
-        eprintln!("[ClassicMotion] 原生动画不可用，恢复直接显示: {error}");
+    // Set the first visible pose before showing or focusing the window.
+    let first_pose = if reduced { target } else { from };
+    let first_frame = paint(window, rest, first_pose, travel);
+    if reduced || first_frame.is_err() {
+        if let Err(error) = first_frame {
+            eprintln!("[ClassicMotion] 原生动画不可用，恢复直接显示: {error}");
+            let _ = window.set_position(PhysicalPosition::new(rest.0, rest.1));
+        }
         if let Ok(mut state) = MOTION.lock() {
             state.running = false;
             state.progress = target;
         }
-        let _ = window.set_position(PhysicalPosition::new(rest.0, rest.1));
         if show {
             window.show().map_err(|error| error.to_string())?;
             window.set_focus().map_err(|error| error.to_string())?;
@@ -305,11 +309,7 @@ pub(crate) fn set_visible(window: &WebviewWindow, show: bool) -> Result<(), Stri
         if show { "opening" } else { "closing" },
         revision,
     );
-    let duration = if reduced {
-        0.0
-    } else {
-        (if show { 220.0 } else { 180.0 }) * (target - from).abs()
-    };
+    let duration = (if show { 220.0 } else { 180.0 }) * (target - from).abs();
     let app = window.app_handle().clone();
     let frame_window = window.clone();
     let started = Instant::now();

@@ -3,10 +3,10 @@ import '../css/tool-loading.css';
 const profiles = [
     ['calendar', ['timetable'], '把一周的安排，清楚呈现'],
     ['clock', ['alarm-clock', 'timestamp-converter', 'crontab-explainer'], '让时间更有条理'],
-    ['code', ['json-formatter', 'base64-codec', 'hash-tool', 'url-encoder', 'html-preview', 'unit-converter'], '准备好每一次转换'],
+    ['code', ['json-formatter', 'text-diff', 'base64-codec', 'hash-tool', 'url-encoder', 'html-preview', 'unit-converter'], '准备好每一次转换'],
     ['palette', ['color-picker'], '找到恰好的颜色'],
     ['canvas', ['whiteboard', 'clipboard-puzzle', 'screenshot-annotator', 'region-mirror', 'qr-generator'], '为你的创作展开画布'],
-    ['notes', ['sticky-notes', 'text-snippets'], '让灵感各就各位'],
+    ['notes', ['sticky-notes', 'text-snippets', 'memo'], '让灵感各就各位'],
     ['files', ['file-batch', 'transfer-station', 'startup-manager', 'context-menu', 'resource-center', 'system-assistant', 'desktop-app-manager'], '让常用操作井然有序']
 ];
 

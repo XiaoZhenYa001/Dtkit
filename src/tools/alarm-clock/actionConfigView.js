@@ -7,6 +7,11 @@ export function formatAudioFileSize(bytes) {
     return `${value} ${units[unitIndex]}`;
 }
 
+export function displayAlarmAudioName(name) {
+    const builtins = { 'dtkit-晨光.wav': '晨光', 'dtkit-水滴.wav': '水滴', 'dtkit-轻钟.wav': '轻钟' };
+    return builtins[name] || name || '未命名音频';
+}
+
 function selectAudioItem(items, selectedItem) {
     items.forEach(item => {
         const selected = item === selectedItem;
@@ -20,7 +25,7 @@ function createAudioItem(audio, selected, getItems, { signal, onPreview }) {
     const item = document.createElement('div');
     item.className = `alarm-audio-item${selected ? ' selected' : ''}`;
     item.dataset.audioPath = String(audio.path || '');
-    item.dataset.audioName = String(audio.name || '');
+    item.dataset.audioName = displayAlarmAudioName(audio.name);
     item.setAttribute('role', 'radio');
     item.setAttribute('aria-checked', String(selected));
     item.tabIndex = selected ? 0 : -1;
@@ -33,11 +38,11 @@ function createAudioItem(audio, selected, getItems, { signal, onPreview }) {
     info.className = 'alarm-audio-info';
     const name = document.createElement('div');
     name.className = 'alarm-audio-name';
-    name.textContent = String(audio.name || '未命名音频');
+    name.textContent = item.dataset.audioName;
     name.title = name.textContent;
     const size = document.createElement('div');
     size.className = 'alarm-audio-size';
-    size.textContent = formatAudioFileSize(audio.size);
+    size.textContent = `${displayAlarmAudioName(audio.name) !== audio.name ? '内置 · ' : ''}${formatAudioFileSize(audio.size)}`;
     info.append(name, size);
 
     const previewButton = document.createElement('button');
@@ -86,6 +91,7 @@ function renderSoundConfig(container, audioFiles, handlers) {
     const label = document.createElement('div');
     label.className = 'alarm-label';
     label.textContent = '选择提示音';
+    label.title = '选择一个提示音，点击右侧播放按钮可试听';
     const openFolderButton = document.createElement('button');
     openFolderButton.className = 'alarm-open-folder-btn';
     openFolderButton.type = 'button';

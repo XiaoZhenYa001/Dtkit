@@ -102,6 +102,10 @@ def check_quick_controls(page, context, process):
     assert page.evaluate('typeof window.__TAURI__.fs.readFile') == 'function'
     assert page.evaluate('window.__TAURI__.window.getCurrentWindow().label').startswith('quick-host-')
     snapshot = page.evaluate('window.__TAURI__.core.invoke("get_resource_snapshot")')
+    assert snapshot['appMemory']['processCount'] >= 2, snapshot['appMemory']
+    assert snapshot['appMemory']['measuredCount'] >= 2, snapshot['appMemory']
+    assert snapshot['appMemory']['privateBytes'] > 0, snapshot['appMemory']
+    assert snapshot['sendinfoMemory']['processCount'] == 0, 'Reading resources must not start SendInfo'
     assert snapshot['mainWindowOpen'] is False and snapshot['toolOnly'] is True
     page.locator('#htmlEditor').fill('<h1 id="native-preview">native bridge works</h1>')
     page.locator('#refreshPreviewBtn').click()

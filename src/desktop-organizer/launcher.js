@@ -115,6 +115,12 @@ function matches(file) {
     return (state.filter === 'all' || fileKind(file) === state.filter)
         && (!state.query || file.name.toLocaleLowerCase().includes(state.query.toLocaleLowerCase()));
 }
+const filterButtons = [...filters.querySelectorAll('[data-filter]')];
+for (const button of filterButtons) {
+    const count = document.createElement('span');
+    count.className = 'filter-count';
+    button.append(count);
+}
 function groups({ filtered = true } = {}) {
     const atRoot = !state.folders.length;
     const files = currentFiles(), key = scope();
@@ -169,7 +175,7 @@ function updateNode(node, file, lane) {
             holder.classList.add('file-icon-real'); holder.replaceChildren(image); button.dataset.iconLoaded = 'true';
         } else if (fileKind(file) === 'document') {
             const ext = document.createElement('span'); ext.className = 'file-extension';
-            ext.textContent = (file.extension || file.name.split('.').pop() || '').slice(0, 6).toUpperCase(); holder.append(ext);
+            ext.textContent = (file.extension || file.name.split('.').pop() || '').slice(0, 6).toUpperCase(); ext.dataset.extension = ext.textContent.toLowerCase(); holder.append(ext);
         }
         iconSources.set(button, { source, revision: iconRevision });
     }
@@ -233,7 +239,11 @@ function render({ instant = false, preserveStatus = false } = {}) {
         syncGrid(pinnedGrid, visible.pinned, 'pinned'); syncGrid(fileGrid, visible.files, scope());
         $('#pinnedSection').hidden = !visible.pinned.length; $('#filesTitle').hidden = !visible.pinned.length;
         $('#spaceEmpty').hidden = total > 0;
-        $('#emptyMessage').textContent = state.query ? '没有找到匹配的文件' : state.folders.length ? '这个文件夹是空的' : state.filter !== 'all' ? '这个类别还没有文件' : '桌面上还没有可显示的文件';
+        $('#emptyMessage').textContent = state.query ? '没有找到匹配的文件' : state.folders.length ? '这个文件夹是空的' : state.filter !== 'all' ? '这个类别还没有文件' : state.scan ? '桌面上还没有可显示的文件' : '正在读取文件…';
+        $('#resetSpaceFilter').hidden = total > 0 || (!state.query && state.filter === 'all');
+        $('#resetSpaceFilter').textContent = state.query ? '清除搜索' : '查看全部项目';
+        search.placeholder = state.folders.length ? '搜索当前文件夹' : '搜索文件、文件夹与应用';
+        search.setAttribute('aria-label', search.placeholder);
         filters.hidden = state.folders.length > 0; breadcrumb.hidden = !state.folders.length;
         $('#folderName').textContent = state.folders.at(-1)?.name || '';
         const trail = $('#folderTrail'); trail.replaceChildren();
@@ -245,7 +255,21 @@ function render({ instant = false, preserveStatus = false } = {}) {
         const folder = state.folders.at(-1), summary = $('#folderSummary');
         summary.hidden = !folder?.truncated;
         summary.textContent = folder?.truncated ? `已加载 ${folder.items.length} 项，共 ${folder.totalCount} 项。搜索仅覆盖已加载内容，可在资源管理器中查看全部。` : '';
-        for (const button of filters.querySelectorAll('[data-filter]')) button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
+        if (!filters.hidden) {
+            const counts = { all: 0, app: 0, document: 0, folder: 0, image: 0, other: 0 };
+            const term = state.query.toLocaleLowerCase();
+            for (const lane of [groupCache.pinned, groupCache.ordered]) {
+                for (const file of lane) {
+                    if (term && !file.name.toLocaleLowerCase().includes(term)) continue;
+                    counts.all++;
+                    counts[fileKind(file)]++;
+                }
+            }
+            for (const button of filterButtons) {
+                button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
+                button.querySelector('.filter-count').textContent = counts[button.dataset.filter];
+            }
+        }
     }, { instant });
     syncFileNavigation(focusedId || state.activeId);
     releaseDetachedCards();
@@ -344,17 +368,21 @@ async function browse(file) {
         const result = await invoke('desktop_list_folder', { path: file.path });
         if (revision !== state.folderRevision || !state.visible) return;
         await closePreview({ instant: true });
-        if (state.folders.length) state.folders.at(-1).scroll = lists.scrollTop;
-        state.folders.push({ path: result.path || file.path, name: result.name || file.name, items: Array.isArray(result.items) ? result.items : [], scroll: 0, truncated: result.truncated === true, totalCount: result.total_count ?? result.items?.length ?? 0 });
+        const origin = { query: search.value, filter: state.filter, scroll: lists.scrollTop, id: launcherFileId(file) };
+        state.folders.push({ path: result.path || file.path, name: result.name || file.name, items: Array.isArray(result.items) ? result.items : [], origin, truncated: result.truncated === true, totalCount: result.total_count ?? result.items?.length ?? 0 });
         state.query = ''; search.value = ''; state.filter = 'all'; state.selected = ''; lists.scrollTop = 0; closeMenu(); render();
     } catch (error) { if (revision === state.folderRevision) setStatus(`无法进入文件夹 · ${String(error)}`, true); }
 }
-function back({ toRoot = false } = {}) {
+function back(depth = state.folders.length - 1) {
     state.folderRevision++;
-    if (!state.folders.length) return;
-    if (toRoot) state.folders.length = 0; else state.folders.pop();
-    state.query = ''; search.value = ''; state.selected = ''; state.filter = 'all'; render();
-    lists.scrollTop = state.folders.at(-1)?.scroll || 0;
+    const origin = state.folders[depth]?.origin;
+    if (!origin) return;
+    state.folders.length = depth;
+    search.value = origin.query; state.query = origin.query.trim();
+    state.filter = origin.filter; state.selected = origin.id; state.activeId = origin.id;
+    render();
+    lists.scrollTop = origin.scroll;
+    restoreFileFocus(origin.id);
 }
 async function open(file) {
     if (!file || state.openPromise) return;
@@ -513,6 +541,10 @@ filters.addEventListener('click', event => {
     state.filter = button.dataset.filter; state.selected = ''; lists.scrollTop = 0; closeMenu(); render();
 });
 function applySearch() { state.query = search.value.trim(); state.selected = ''; lists.scrollTop = 0; closeMenu(); render(); }
+$('#resetSpaceFilter').addEventListener('click', () => {
+    if (!state.query) state.filter = 'all';
+    search.value = ''; applySearch(); search.focus();
+});
 search.addEventListener('compositionstart', () => { composing = true; });
 search.addEventListener('compositionend', () => { composing = false; applySearch(); });
 search.addEventListener('input', () => { if (!composing) applySearch(); });
@@ -524,15 +556,14 @@ $('#refreshSpace').addEventListener('click', () => {
             if (revision !== state.folderRevision || !state.visible) return;
             file.items = result.items || []; file.truncated = result.truncated === true;
             file.totalCount = result.total_count ?? file.items.length; render();
-        }).catch(error => setStatus(`刷新失败 · ${String(error)}`, true));
+        }).catch(error => { if (revision === state.folderRevision && state.visible) setStatus(`刷新失败 · ${String(error)}`, true); });
     } else void scan({ force: true });
 });
 $('#folderBack').addEventListener('click', () => back());
-$('#folderRoot').addEventListener('click', () => back({ toRoot: true }));
+$('#folderRoot').addEventListener('click', () => back(0));
 $('#folderTrail').addEventListener('click', event => {
     const button = event.target.closest('[data-depth]'); if (!button) return;
-    state.folderRevision++; state.folders.length = Number(button.dataset.depth) + 1;
-    state.query = ''; search.value = ''; state.selected = ''; render(); lists.scrollTop = state.folders.at(-1).scroll || 0;
+    back(Number(button.dataset.depth) + 1);
 });
 $('#folderExternal').addEventListener('click', async () => {
     const folder = state.folders.at(-1); if (!folder) return;

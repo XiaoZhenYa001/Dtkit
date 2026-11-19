@@ -116,7 +116,13 @@ export function mountSpaceSettingsPanel(container, { onBack, onOpen }) {
     window.addEventListener('pagehide', () => { disposeSettings(); demo.destroy(); }, { once: true });
     render(getSpaceSettings());
     return {
-        async show() { open = true; container.hidden = false; container.querySelector('h3').focus(); await load(); },
+        async show() {
+            open = true;
+            container.hidden = false;
+            container.querySelector('h3').focus({ preventScroll: true });
+            container.scrollIntoView({ block: 'start', behavior: 'instant' });
+            await load();
+        },
         hide() { open = false; container.hidden = true; },
         get isOpen() { return open; }
     };

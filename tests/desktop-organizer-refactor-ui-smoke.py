@@ -39,6 +39,7 @@ BASE_URL, CLOSE_TEST_SERVER = local_test_url()
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(headless=True)
     context = browser.new_context()
+    context.route("**/favicon.ico", lambda route: route.fulfill(status=204, body=""))
     context.add_init_script("""
         const desktopPath = name => ['C:', 'Users', 'demo', 'Desktop', name].join('\\\\');
         const file = (name, category, folder = false, size = 1024) => ({
@@ -103,6 +104,7 @@ with sync_playwright() as playwright:
                 }
                 if (command === 'desktop_search') return [file('roadmap.pdf', 'document', false, 245760)];
                 if (command === 'desktop_rename_file') {
+                    if (window.__rejectRename) throw new Error('名称已存在');
                     window.__documentName = args.newName;
                     return desktopPath(args.newName);
                 }
@@ -178,6 +180,43 @@ with sync_playwright() as playwright:
     assert organizer.locator("#renameDialog").is_visible()
     organizer.locator("#renameCancelBtn").click()
     organizer.locator("#renameDialog").wait_for(state="hidden")
+
+    # A search-origin folder returns to the same query and keyboard target.
+    search = organizer.locator('#searchInput')
+    search.fill('/')
+    organizer.locator('#commandHint [data-command="/f"]').click()
+    search.press('Enter')
+    organizer.locator('.folder-browser__list [data-name="brief.md"]').wait_for()
+    organizer.keyboard.press('Escape')
+    organizer.wait_for_function("document.activeElement?.dataset.name === 'Current Project'")
+    assert search.input_value() == '/f '
+    organizer.keyboard.press('Escape')
+    search.fill('road')
+    search.press('ArrowDown')
+    organizer.keyboard.press('Shift+F10')
+    organizer.keyboard.press('End')
+    organizer.keyboard.press('Enter')
+    organizer.evaluate('window.__rejectRename = true')
+    organizer.locator('#renameInput').fill('taken.pdf')
+    organizer.locator('#renameConfirmBtn').click()
+    organizer.locator('#renameError').filter(has_text='名称已存在').wait_for()
+    assert organizer.locator('#renameInput').input_value() == 'taken.pdf'
+    organizer.evaluate('window.__rejectRename = false')
+    organizer.locator('#renameCancelBtn').click()
+    organizer.locator('#searchClear').click()
+
+    organizer.locator('#addCategory').click()
+    organizer.locator('#categoryNameInput').fill('待交付')
+    organizer.locator('[data-icon="⭐"]').press('Enter')
+    organizer.locator('#createCategoryConfirmBtn').click()
+    organizer.locator('#manageCategories').click()
+    organizer.locator('.category-delete-btn').click()
+    organizer.locator('.category-remove-cancel').click()
+    assert '待交付' in organizer.locator('#customCategoriesList').inner_text()
+    organizer.locator('.category-delete-btn').click()
+    organizer.locator('.category-remove-confirm').click()
+    organizer.locator('.empty-categories').wait_for()
+    organizer.locator('#manageCategoriesCloseBtn').click()
 
     # Native rename success must survive malformed or unwritable UI metadata.
     organizer.evaluate("localStorage.setItem('dtkit_desktop_space_v2', '{broken')")

@@ -78,11 +78,15 @@ test('desktop fingerprint ignores scan order but detects metadata changes', () =
     const alpha = file('alpha.txt');
     const beta = file('beta.txt', { modified_time: 11 });
     const first = files([alpha, beta]);
-    const reordered = files([beta, alpha]);
+    const reordered = { ...files([beta, alpha]), recent: first.recent };
     const changed = files([alpha, { ...beta, size: 2048 }]);
 
     assert.equal(desktopSnapshotFingerprint(first), desktopSnapshotFingerprint(reordered));
     assert.notEqual(desktopSnapshotFingerprint(first), desktopSnapshotFingerprint(changed));
+    assert.notEqual(
+        desktopSnapshotFingerprint({ ...first, recent: [alpha, beta] }),
+        desktopSnapshotFingerprint({ ...first, recent: [beta, alpha] })
+    );
 });
 
 test('desktop fingerprint detects visible name, extension and icon changes', () => {

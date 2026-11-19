@@ -162,9 +162,10 @@ function fileFingerprint(file) {
 
 export function desktopSnapshotFingerprint(files) {
     if (!files || typeof files !== 'object') return '';
+    const recent = Array.isArray(files.recent) ? files.recent.map(fileFingerprint) : [];
     return CATEGORY_KEYS
         .flatMap(key => (Array.isArray(files[key]) ? files[key] : []).map(fileFingerprint))
         .sort()
-        .concat(`total:${finiteUnsigned(files.total_count)}`)
+        .concat(`total:${finiteUnsigned(files.total_count)}`, 'recent', ...recent)
         .join('\u0001');
 }

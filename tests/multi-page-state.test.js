@@ -5,6 +5,26 @@ globalThis.localStorage = { getItem: () => null, setItem() {} };
 globalThis.window = {};
 
 const { createNewTabConfig } = await import('../src/core/state.js');
+const { readToolWorkspace, MAX_JOURNAL_BYTES } = await import('../src/core/toolWorkspace.js');
+
+test('long histories and all referenced drafts survive workspace recovery', () => {
+    const history = Array.from({ length: 300 }, (_, i) => ({ toolId: 'html-preview', instanceId: `page-${i}` }));
+    const journal = { version: 1, activeTabId: 'tab', tabs: [{ id: 'tab', history, historyIndex: 289 }],
+        pages: history.map(item => ({ ...item, schema: 1, draft: item.instanceId })) };
+    const original = localStorage.getItem;
+    localStorage.getItem = () => JSON.stringify(journal);
+    try {
+        const restored = readToolWorkspace(id => id === 'html-preview' ? { icon: 'test' } : null);
+        assert.equal(restored.tabs[0].history.length, 300);
+        assert.equal(restored.tabs[0].instanceId, 'page-289');
+        assert.equal(restored.pages.size, 300);
+        assert.equal(restored.pages.get('page-299').draft, 'page-299');
+        journal.tabs[0].history.splice(0, 1, { toolId: 'removed-tool' });
+        assert.equal(readToolWorkspace(id => id === 'html-preview' ? {} : null).tabs[0].instanceId, 'page-289');
+        localStorage.getItem = () => ' '.repeat(MAX_JOURNAL_BYTES + 1);
+        assert.equal(readToolWorkspace(() => ({})), null);
+    } finally { localStorage.getItem = original; }
+});
 
 test('multiple pages created within the same millisecond have distinct identities', () => {
     const originalNow = Date.now;

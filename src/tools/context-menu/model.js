@@ -22,6 +22,43 @@ export function normalizeExtension(input) {
     return extension;
 }
 
+
+// Registration data has no authoritative application identity. Only infer a group
+// from a concrete, application-specific directory, never from menu names.
+export function applicationDirectory(command) {
+    const value = String(command || '').trim();
+    const match = value.match(/^(?:"([^"\r\n]+\.(?:exe|dll))"|([^"\r\n]+?\.(?:exe|dll))(?=\s|,|$))/i);
+    const path = (match?.[1] || match?.[2] || '').trim().replaceAll('/', '\\');
+    if (!/^(?:[a-z]:\\|%programfiles(?:\(x86\))?%\\|%localappdata%\\|%appdata%\\)/i.test(path)) return null;
+    const parts = path.split('\\');
+    parts.pop();
+    const directories = parts.slice(1);
+    const minimumDepth = parts[0].startsWith('%') ? 1 : 2;
+    if (directories.length < minimumDepth || /^(?:windows|winnt|common files)$/i.test(directories[0])) return null;
+    if (/^program files(?: \(x86\))?$/i.test(directories[0]) && /^(?:common files)$/i.test(directories[1] || '')) return null;
+    const name = directories.at(-1);
+    if (!name || /^(?:bin|system32|syswow64|common files)$/i.test(name)) return null;
+    return { key: parts.join('\\').toLocaleLowerCase(), name, path: parts.join('\\') };
+}
+
+export function groupItems(items) {
+    const groups = new Map();
+    const other = [];
+    for (const item of items) {
+        const app = applicationDirectory(item.command);
+        if (!app) { other.push(item); continue; }
+        if (!groups.has(app.key)) groups.set(app.key, { ...app, items: [] });
+        groups.get(app.key).items.push(item);
+    }
+    const grouped = [...groups.values()].filter(group => {
+        if (group.items.length > 1) return true;
+        other.push(...group.items);
+        return false;
+    }).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.key.localeCompare(b.key));
+    if (other.length) grouped.push({ key: null, name: '其他项目', items: other.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id)) });
+    return grouped;
+}
+
 export function prepareSnapshot(snapshot) {
     if (!snapshot || !Array.isArray(snapshot.items)) throw new Error('未能读取菜单列表，请重新扫描。');
     const seen = new Set();

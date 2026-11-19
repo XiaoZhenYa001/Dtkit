@@ -456,6 +456,31 @@ def test_alarm_shared_data_with_independent_drafts(context, base_url, errors):
     page.close()
 
 
+def test_lru_draft_recovery(context, base_url):
+    page=context.new_page()
+    page.goto(base_url,wait_until='networkidle')
+    page.locator('[data-tool-id="html-preview"] .tool-card__title').click()
+    first=active_tool_frame(page)
+    first.locator('#htmlEditor').fill('<h1>LRU preserved draft</h1>')
+    instance=active_instance_id(page);tab=active_tab_id(page)
+    # A failed journal write must retain even safely serializable pages.
+    page.evaluate("""() => { window.__realSetItem=Storage.prototype.setItem;
+        Storage.prototype.setItem=function(key,value){if(key==='dtkit_tool_workspace_v1')throw new DOMException('test quota','QuotaExceededError');return window.__realSetItem.call(this,key,value);}; }""")
+    for _ in range(9):
+        click_page_action(page,'new');active_tool_frame(page)
+    expect(page.locator('iframe.tool-page-frame')).to_have_count(10)
+    assert not first.is_detached()
+    page.evaluate('() => { Storage.prototype.setItem=window.__realSetItem; }')
+    click_page_action(page,'new');active_tool_frame(page)
+    expect(page.locator('iframe.tool-page-frame')).to_have_count(8)
+    expect(page.locator(f'iframe[data-instance-id="{instance}"]')).to_have_count(0)
+    switch_tab(page,tab)
+    restored=active_tool_frame(page)
+    expect(restored.locator('#htmlEditor')).to_have_value('<h1>LRU preserved draft</h1>')
+    assert active_instance_id(page)==instance
+    page.close()
+
+
 def run(base_url):
     errors = []
     messages = []
@@ -473,6 +498,11 @@ def run(base_url):
 
         context.route(base_url + "/**", apply_csp)
         try:
+            isolated=browser.new_context(viewport={"width":1360,"height":900})
+            isolated.add_init_script(MOCK)
+            isolated.route(base_url + '/**', apply_csp)
+            try: test_lru_draft_recovery(isolated, base_url)
+            finally: isolated.close()
             print('Multi-page UI: isolated pages, hidden work and closing', flush=True)
             test_multi_page(context, base_url, errors, messages)
             print('Multi-page UI: lean tool entry and native suspend', flush=True)

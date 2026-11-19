@@ -37,10 +37,10 @@
 .desktop-preview-clock { position: absolute; top: 20%; left: 9%; color: #545c59a6; font-size: 1.5rem; font-weight: 300; letter-spacing: -.08em; }
 .desktop-preview-sidebar {
     position: absolute; top: .3rem; right: .3rem; bottom: .3rem; width: 40%; display: grid; align-content: start; gap: .42rem;
-    padding: .6rem .5rem; border: 1px solid #ffffffb8; border-radius: .5rem; background: #fffdf9e6; box-shadow: -.2rem 0 .7rem #3f302214;
+    padding: .6rem .5rem; border: 1px solid #ffffffb8; border-radius: .5rem; background: linear-gradient(#173e37 0 28%,#edf2ee 28%); box-shadow: -.2rem 0 .7rem #18312820;
 }
-.desktop-preview-sidebar span { height: .7rem; border-radius: .2rem; background: linear-gradient(90deg,#d3ac82 0 14%,transparent 14% 23%,#ded6cc 23% 80%,transparent 80%); }
-.desktop-preview-sidebar span:first-child { background-color: #d86f3d1f; }
+.desktop-preview-sidebar span { height: .7rem; border-radius: .2rem; background: linear-gradient(90deg,#9abda6 0 14%,#fbfcf9 14% 23%,#c9d8cd 23% 80%,#fbfcf9 80%); }
+.desktop-preview-sidebar span:first-child { margin: .35rem 0 .25rem; height: .45rem; background: #eef5ed; }
 .desktop-presentation-preview--classic .desktop-preview-space { display: none; }
 .desktop-presentation-preview--space { background: radial-gradient(ellipse at 78% 10%,#805b8555,transparent 60%),radial-gradient(ellipse at 22% 85%,#1d639d88,transparent 68%),linear-gradient(145deg,#101a2b,#1c2b41 60%,#0b1625); }
 .desktop-presentation-preview--space .desktop-preview-files i { background: #d9e6f5; }

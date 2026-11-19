@@ -11,6 +11,12 @@ import { registerToolManifest } from './toolRegistry.js';
 
 export const toolManifests = Object.freeze([
     {
+        id: 'sendinfo', name: '手机连接', icon: 'ri-wifi-line',
+        colorClass: 'tool-card__icon--green', category: 'utility', status: 'ready',
+        description: '连接 SendInfo 手机端，独立接收短信、文字、剪贴板和文件。',
+        loader: () => import('./sendinfo/index.js')
+    },
+    {
         id: 'desktop-app-manager',
         name: '应用与图标管理',
         surface: 'internal',
@@ -40,6 +46,16 @@ export const toolManifests = Object.freeze([
         status: 'ready',
         description: '在本地完成 JSON、YAML 与 XML 的互转、校验、格式化和压缩。',
         loader: () => import('./json-formatter/index.js')
+    },
+    {
+        id: 'text-diff',
+        name: '文本对比',
+        icon: 'ri-file-copy-line',
+        colorClass: 'tool-card__icon--blue',
+        category: 'dev',
+        status: 'ready',
+        description: '逐行对比文本，以行号和行内高亮定位差异。',
+        loader: () => import('./text-diff/index.js')
     },
     {
         id: 'base64-codec',
@@ -136,7 +152,7 @@ export const toolManifests = Object.freeze([
         colorClass: 'tool-card__icon--blue',
         category: 'other',
         status: 'ready',
-        description: 'URL Encode / Decode 处理。',
+        description: 'URL 与表单编解码、逐行处理和查询参数检查。',
         loader: () => import('./url-encoder/index.js')
     },
     {
@@ -146,7 +162,7 @@ export const toolManifests = Object.freeze([
         colorClass: 'tool-card__icon--rose',
         category: 'other',
         status: 'ready',
-        description: '翻译复杂的 Cron 表达式。',
+        description: '解释五段 Cron，按起算时间预估执行计划。',
         loader: () => import('./crontab-explainer/index.js')
     },
     {
@@ -156,7 +172,7 @@ export const toolManifests = Object.freeze([
         colorClass: 'tool-card__icon--slate',
         category: 'other',
         status: 'ready',
-        description: '字节、长度、温度等转换。',
+        description: '数据、长度、温度等常用单位换算与精度设置。',
         loader: () => import('./unit-converter/index.js')
     },
     {
@@ -269,6 +285,16 @@ export const toolManifests = Object.freeze([
         status: 'ready',
         description: '框选窗口中的视频或任意区域，实时置顶显示，支持拖动和等比缩放。',
         loader: () => import('./region-mirror/index.js')
+    },
+    {
+        id: 'memo',
+        name: '备忘录',
+        icon: 'ri-file-text-line',
+        colorClass: 'tool-card__icon--green',
+        category: 'utility',
+        status: 'ready',
+        description: '时间线随手记录，支持清单、标签检索和归档。',
+        loader: () => import('./memo/index.js')
     },
     {
         id: 'sticky-notes',

@@ -64,9 +64,15 @@ def main():
         wide = launcher.evaluate('({width:innerWidth,height:innerHeight})')
 
         # A real focus transfer must respect the disabled close-on-blur setting.
-        page.locator('.space-detail-heading h3').click()
+        def focus_main():
+            page.evaluate("() => window.__TAURI__.window.getCurrentWindow().setFocus()")
+            helpers.native.wait_until(lambda: windows.user.GetForegroundWindow() != windows.find(process))
+
+        focus_main()
         page.wait_for_timeout(150)
         assert windows.visible(process),'closeOnBlur=false did not preserve the native window'
+        helpers.invoke(page,'desktop_space_show')
+        helpers.wait_for_painted_launcher(launcher)
         launcher.keyboard.press('Escape')
         helpers.native.wait_until(lambda:not windows.visible(process))
         helpers.invoke(page,'update_desktop_space_settings',patch={'windowWidth':60})
@@ -94,6 +100,10 @@ def main():
         page.locator('#desktopSpaceSettingsButton').click()
         expect(page.locator('#desktopSpaceSettingsPage fieldset')).to_be_enabled()
         expect(page.locator('#space-pref-glassOpacity')).to_have_value('74')
+        change('closeOnBlur', True)
+        helpers.show(page, launcher, windows, process)
+        focus_main()
+        helpers.native.wait_until(lambda:not windows.visible(process))
         helpers.invoke(page,'set_desktop_organizer_mode',enabled=False,presentation='classic')
         print('PASS: native settings gear, isolated selection, persistence/reload, live dark material/density/motion, native window sizing and close-on-blur',flush=True)
 

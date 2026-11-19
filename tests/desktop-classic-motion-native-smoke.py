@@ -29,6 +29,7 @@ class ClassicWindow:
         self.user.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
         self.user.IsWindowVisible.argtypes=[wintypes.HWND]
         self.user.GetWindowRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
+        self.user.GetWindowLongW.argtypes=[wintypes.HWND,ctypes.c_int]
         self.user.GetLayeredWindowAttributes.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD),ctypes.POINTER(wintypes.BYTE),ctypes.POINTER(wintypes.DWORD)]
 
     def find(self):
@@ -48,7 +49,12 @@ class ClassicWindow:
         rect=wintypes.RECT();self.user.GetWindowRect(hwnd,ctypes.byref(rect))
         color=wintypes.DWORD();alpha=wintypes.BYTE();flags=wintypes.DWORD()
         layered=self.user.GetLayeredWindowAttributes(hwnd,ctypes.byref(color),ctypes.byref(alpha),ctypes.byref(flags))
-        return {'visible':bool(self.user.IsWindowVisible(hwnd)),'alpha':alpha.value if layered else None,
+        # ShowWindow may restore an ordinary opaque HWND. Only layered windows
+        # expose a constant alpha through GetLayeredWindowAttributes.
+        opacity = alpha.value if layered else None
+        if not self.user.GetWindowLongW(hwnd, -20) & 0x80000:  # GWL_EXSTYLE, WS_EX_LAYERED
+            opacity = 255
+        return {'visible':bool(self.user.IsWindowVisible(hwnd)),'alpha':opacity,
                 'rect':(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top)}
 
     def frames(self,milliseconds=400):
@@ -73,28 +79,37 @@ def scenario(seed,context,process):
         h.invoke(main,'set_classic_motion_preferences',reducedMotion=False)
         h.invoke(main,'toggle_desktop_organizer',show=True)
         windows=ClassicWindow(process)
-        entering=windows.frames(700)
+        animation_enabled=wintypes.BOOL()
+        assert windows.user.SystemParametersInfoW(0x1042,0,ctypes.byref(animation_enabled),0)  # SPI_GETCLIENTAREAANIMATION
+        # A cold WebView has a 1500 ms readiness deadline before its first show.
+        entering=windows.frames(2000)
         h.native.wait_until(lambda:windows.sample() and windows.sample()['visible'] and windows.sample()['alpha']==255)
         baseline=windows.sample()['rect']
         assert baseline[0]==150 and baseline[2:]==(620,470),baseline
-        assert any(0<frame['alpha']<255 for _,frame in entering if frame['alpha'] is not None),entering
-        assert any(frame['rect'][1]<baseline[1] for _,frame in entering),entering
-        h.invoke(main,'toggle_desktop_organizer',show=False)
-        exiting=windows.frames(300)
-        assert any(frame['visible'] and 0<frame['alpha']<255 for _,frame in exiting if frame['alpha'] is not None),exiting
-        assert not windows.sample()['visible'] and windows.sample()['rect']==baseline,windows.sample()
-        print('PASS: complete native sidebar fades/slides in and out; initial saved geometry survives first animation',flush=True)
+        if animation_enabled.value:
+            assert any(0<frame['alpha']<255 for _,frame in entering if frame['alpha'] is not None),entering
+            assert any(frame['rect'][1]<baseline[1] for _,frame in entering),entering
+            h.invoke(main,'toggle_desktop_organizer',show=False)
+            exiting=windows.frames(300)
+            assert any(frame['visible'] and 0<frame['alpha']<255 for _,frame in exiting if frame['alpha'] is not None),exiting
+            assert not windows.sample()['visible'] and windows.sample()['rect']==baseline,windows.sample()
+            print('PASS: complete native sidebar fades/slides in and out; initial saved geometry survives first animation',flush=True)
 
-        h.invoke(main,'toggle_desktop_organizer',show=True)
-        h.native.wait_until(lambda:windows.sample()['alpha']==255)
-        h.invoke(main,'toggle_desktop_organizer',show=False)
-        time.sleep(.045)
-        mid=windows.sample()
-        h.invoke(main,'toggle_desktop_organizer',show=True)
-        reverse=windows.frames(300)
-        assert mid['alpha']<255 and any(frame['alpha']>mid['alpha'] for _,frame in reverse),mid
-        assert windows.sample()['visible'] and windows.sample()['rect']==baseline,windows.sample()
-        print('PASS: quick close/open retargets from the current native opacity and restores the same resting rectangle',flush=True)
+            h.invoke(main,'toggle_desktop_organizer',show=True)
+            h.native.wait_until(lambda:windows.sample()['alpha']==255)
+            h.invoke(main,'toggle_desktop_organizer',show=False)
+            time.sleep(.045)
+            mid=windows.sample()
+            h.invoke(main,'toggle_desktop_organizer',show=True)
+            reverse=windows.frames(300)
+            assert mid['alpha']<255 and any(frame['alpha']>mid['alpha'] for _,frame in reverse),mid
+            assert windows.sample()['visible'] and windows.sample()['rect']==baseline,windows.sample()
+            print('PASS: quick close/open retargets from the current native opacity and restores the same resting rectangle',flush=True)
+
+        else:
+            visible_frames=[frame for _,frame in entering if frame['visible']]
+            assert visible_frames and all(frame['alpha']==255 and frame['rect']==baseline for frame in visible_frames),visible_frames
+            print('PASS: system reduced motion shows the native sidebar at its final position and opacity',flush=True)
 
         organizer=next(page for page in context.pages if '/desktop-organizer/index.html' in page.url)
         cdp=context.new_cdp_session(organizer)
@@ -103,7 +118,10 @@ def scenario(seed,context,process):
             h.invoke(main,'toggle_desktop_organizer',show=False)
             frozen=windows.frames(320)
             assert not windows.sample()['visible']
-            assert any(frame['visible'] and 0<frame['alpha']<255 for _,frame in frozen),frozen
+            if animation_enabled.value:
+                assert any(frame['visible'] and 0<frame['alpha']<255 for _,frame in frozen),frozen
+            else:
+                assert not any(frame['visible'] and 0<frame['alpha']<255 for _,frame in frozen),frozen
         finally:
             cdp.send('Emulation.setScriptExecutionDisabled',{'value':False});cdp.detach()
         h.invoke(main,'set_classic_motion_preferences',reducedMotion=True)

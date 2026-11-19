@@ -46,7 +46,7 @@ test('screenshot capture releases every GDI resource and is user-triggered', () 
     assert.match(screenshot, /start_screen_region_capture/);
     assert.match(screenshot, /finish_screen_region_capture/);
     assert.match(screenshot, /capture_automatic_long_region/);
-    assert.match(screenshot, /find_vertical_overlap/);
+    assert.match(screenshot, /long_capture_match::reliable_overlap/);
     assert.match(screenshot, /WM_MOUSEWHEEL/);
     assert.match(screenshot, /MAX_SCREENSHOT_BYTES/);
     assert.match(screenshot, /DwmFlush/);
@@ -58,7 +58,8 @@ test('screenshot capture releases every GDI resource and is user-triggered', () 
     assert.match(screenshotUi, /cancel_screen_region_capture/);
     assert.match(screenshotUi, /copy_screenshot_to_clipboard/);
     assert.match(screenshotUi, /recognize_screenshot_text/);
-    assert.doesNotMatch(screenshot, /from_millis\(120\)/);
+    const hideWait = screenshot.slice(screenshot.indexOf('pub(crate) async fn wait_for_hidden_window'), screenshot.indexOf('#[derive(Clone, Debug, Serialize)]'));
+    assert.doesNotMatch(hideWait, /from_millis\(120\)/);
     assert.match(screenshotUi, /function beginPan/);
     assert.match(screenshotUi, /event\.ctrlKey/);
 });

@@ -1,6 +1,6 @@
 import { registerTool } from '../toolRegistry.js';
 import { escapeHtml } from '../../core/html.js';
-import { CONTEXT_CATEGORIES, categoryLabel, normalizeExtension, prepareSnapshot, filterItems, categoryCounts } from './model.js';
+import { CONTEXT_CATEGORIES, categoryLabel, normalizeExtension, prepareSnapshot, filterItems, categoryCounts, groupItems } from './model.js';
 import '../../css/tools/context-menu.css';
 
 const PAGE_SIZE = 80;
@@ -29,7 +29,7 @@ function template() {
         <div class="context-list-heading"><span id="contextResultCount" tabindex="-1">正在准备检测</span><span id="contextScannedAt"></span></div>
         <div id="contextList" class="context-list" aria-label="菜单项目" aria-busy="false"></div>
         <div id="contextPagination" class="context-pagination" hidden><button id="contextPrevious" class="context-button" type="button">上一页</button><span id="contextPage"></span><button id="contextNext" class="context-button" type="button">下一页</button></div>
-        <details class="context-help"><summary><i class="ri-information-line"></i> 哪些菜单可以管理？</summary><p>检测 Windows 文件资源管理器的常见经典右键菜单。Windows 11 中，它们可能位于“显示更多选项”里；浏览器等应用内部的右键菜单不在此范围。列表展示注册状态，实际出现的项目还取决于所选文件、应用和 Windows 设置。</p><p>菜单扩展按扩展标识对当前用户统一关闭，会影响它在各个位置提供的选项，也可能影响同一组件的其他资源管理器功能。普通菜单项在其原注册位置更改，系统范围的项目可能需要管理员权限。系统保留项和其他软件关闭的项目会标记为“仅查看”。更改后重新打开右键菜单；部分扩展需要下次登录后生效。</p><p>只在打开工具或手动扫描时读取列表，更改后更新实际状态。关闭项目会保留恢复记录，在“我关闭的”中可重新开启。</p></details>
+        <details class="context-help"><summary><i class="ri-information-line"></i> 哪些菜单可以管理？</summary><p>检测 Windows 文件资源管理器的常见经典右键菜单。Windows 11 中，它们可能位于“显示更多选项”里；浏览器等应用内部的右键菜单不在此范围。列表展示注册状态，实际出现的项目还取决于所选文件、应用和 Windows 设置。</p><p>菜单扩展按扩展标识对当前用户统一关闭，会影响它在各个位置提供的选项，也可能影响同一组件的其他资源管理器功能。普通菜单项在其原注册位置更改，系统范围的项目可能需要管理员权限。系统保留项和其他软件关闭的项目会标记为“仅查看”。更改后重新打开右键菜单；部分扩展需要下次登录后生效。</p><p>列表根据程序文件所在目录推测分组，无法确定归属的项目显示在“其他项目”；分组仅供查看，每个项目仍需单独管理。只在打开工具或手动扫描时读取列表，更改后更新实际状态。关闭项目会保留恢复记录，在“我关闭的”中可重新开启。</p></details>
     </div>`;
 }
 
@@ -108,10 +108,17 @@ function render() {
     byId('contextWarnings').innerHTML = snapshot?.warnings.length ? `<details><summary>有 ${snapshot.warnings.length} 条扫描提示，部分项目可能未被读取</summary><ul>${snapshot.warnings.map(warning => `<li>${escapeHtml(warning)}</li>`).join('')}</ul></details>` : '';
     byId('contextScannedAt').textContent = snapshot ? timeLabel(snapshot.scannedAt) : '';
     const visible = filterItems(snapshot?.items || [], filters());
-    const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+    const groups = groupItems(visible);
+    const ordered = groups.flatMap(group => group.items.map(item => ({ item, group })));
+    const pages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
     page = Math.max(1, Math.min(page, pages));
     byId('contextResultCount').textContent = snapshot ? `${categoryLabel(category)} · ${visible.length} 项${snapshot.extension ? ` · 含 ${snapshot.extension}` : ''}` : busy ? '正在检测本机菜单…' : '等待检测';
-    list.innerHTML = visible.length ? visible.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(row).join('')
+    let previousGroup;
+    list.innerHTML = visible.length ? ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(({ item, group }) => {
+        const heading = previousGroup !== group ? `<div class="context-group-heading"><strong>${escapeHtml(group.name)}</strong><span>${group.items.length} 项${group.path ? ` · 根据目录归组：${escapeHtml(group.path)}` : ' · 无法确定共同的软件目录'}</span></div>` : '';
+        previousGroup = group;
+        return heading + row(item);
+    }).join('')
         : `<div class="context-empty"><i class="${busy ? 'ri-refresh-line' : 'ri-menu-2-line'}"></i><strong>${!available ? '在桌面版中管理右键菜单' : busy ? '正在读取菜单注册信息' : !snapshot ? '菜单列表尚未就绪' : snapshot.total ? '没有符合条件的菜单项' : '没有检测到可列出的菜单项'}</strong><p>${!available ? '请打开 Windows 桌面版 DtKit 使用此工具。' : busy ? '首次读取可能需要一点时间。' : !snapshot ? '点击“重新扫描”再试一次。' : snapshot.total ? '尝试其他分类、关键词或筛选条件。' : '可以填写一种文件扩展名，再扫描该类型的专用菜单。'}</p></div>`;
     byId('contextPagination').hidden = pages < 2;
     byId('contextPage').textContent = `${page} / ${pages}`;

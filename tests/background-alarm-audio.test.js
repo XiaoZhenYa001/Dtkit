@@ -120,6 +120,7 @@ test('stopping a loading alarm immediately advances queued audio and releases it
         await firstPlayback;
         assert.equal(manager.currentController?.taskId, 'queued');
         assert.equal(audios[1].playing, true);
+        assert.equal(audios[1].volume, 0.7);
         assert.equal(audios[0].playing, false);
         assert.equal([...timers.values()].some(timer => timer.delay === 5000), false);
         assert.equal(timers.size, 1, 'only the next alarm playback limit remains');
@@ -159,6 +160,7 @@ test('replacing an in-flight preview quietly cancels it and only schedules the c
         audios[1].resolvePlay();
         await second;
         assert.equal(manager.previewAudio, audios[1]);
+        assert.equal(audios[1].volume, 0.7, 'preview uses the same nominal level as alarm playback');
         assert.equal(timers.size, 1);
 
         const third = manager.preview('third.mp3');

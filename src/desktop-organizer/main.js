@@ -10,10 +10,11 @@ import {
 } from './snapshot.js';
 import { isValidFileCategoryKey, reconcileFileCategories } from './categories.js';
 import { createDesktopOrganizerState } from './store.js';
-import { buildSearchIndex, querySearchIndex } from './search.js';
+import { buildSearchIndex, querySearchIndex, SEARCH_COMMANDS } from './search.js';
 import {
+    CATEGORIES,
     categoryFilesMarkup,
-    filesForCategory,
+    groupCategoryFiles,
     renderCategoryListMarkup
 } from './views/category-view.js';
 import {
@@ -114,6 +115,7 @@ function rebuildSearchIndex() {
 // ============================================
 // 渲染函数
 // ============================================
+let categoryFiles = new Map();
 function renderCategoryList() {
     const scrollTop = elements.categoryList.scrollTop;
     elements.categoryList.classList.remove('category-list--folder-view');
@@ -125,7 +127,8 @@ function renderCategoryList() {
         `;
         return;
     }
-    elements.categoryList.innerHTML = renderCategoryListMarkup(state);
+    categoryFiles = groupCategoryFiles(state);
+    elements.categoryList.innerHTML = renderCategoryListMarkup(state, categoryFiles);
     elements.categoryList.scrollTop = scrollTop;
     elements.statusText.textContent = `共 ${state.files.total_count} 个项目`;
     queueMicrotask(() => hydrateVisibleAppIcons(elements.categoryList));
@@ -143,22 +146,46 @@ const folderController = createFolderController({
     loadDesktopFiles,
     onRender: syncViewVisibility
 });
-const enterFolder = folderController.enter;
-const leaveFolderBrowser = folderController.leave;
-const navigateFolderBack = folderController.back;
-const navigateFolderDepth = folderController.navigateToDepth;
-const refreshCurrentView = folderController.refresh;
+let searchReturn = null;
+async function enterFolder(folder) {
+    if (state.isSearching) {
+        searchReturn = { query: elements.searchInput.value, scroll: elements.searchResults.scrollTop, path: folder.path };
+        setSearch('');
+        // Desktop-wide results start a new breadcrumb at the desktop root.
+        if (state.folderView.active) folderController.leave();
+    }
+    const request = folderController.enter(folder);
+    elements.categoryList.querySelector('[data-folder-back]')?.focus({ preventScroll: true });
+    await request;
+    if (document.activeElement === document.body && !state.isSearching) {
+        elements.categoryList.querySelector('[data-folder-back]')?.focus({ preventScroll: true });
+    }
+}
+function navigateFolderDepth(depth) {
+    const request = folderController.navigateToDepth(depth);
+    if (searchReturn && !state.folderView.active) {
+        const origin = searchReturn;
+        searchReturn = null;
+        setSearch(origin.query);
+        elements.searchResults.scrollTop = origin.scroll;
+        const row = [...elements.searchResultsList.querySelectorAll('.file-item')].find(item => item.dataset.path === origin.path);
+        (row || elements.searchInput).focus({ preventScroll: true });
+    }
+    return request;
+}
+function navigateFolderBack() { return navigateFolderDepth(state.folderView.stack.length - 2); }
+function refreshCurrentView() { return state.isSearching ? loadDesktopFiles() : folderController.refresh(); }
 
 function renderSearchResults() {
-    elements.searchResultsCount.textContent = state.searchResults.length;
-    elements.searchResultsList.innerHTML = renderSearchResultsMarkup(state.searchResults, state.searchQuery);
+    elements.searchResultsCount.textContent = state.searchResults.length > 200 ? '显示前 200 项' : `${state.searchResults.length} 项`;
+    elements.searchResultsList.innerHTML = renderSearchResultsMarkup(state.searchResults.slice(0, 200), state.searchQuery);
     if (state.searchResults.length) queueMicrotask(() => hydrateVisibleAppIcons(elements.searchResultsList));
 }
 
 const categoryController = createCategoryController({
     state,
     storage: globalThis.localStorage,
-    renderCategories: renderCategoryList,
+    renderCategories: () => { if (!state.folderView.active) renderCategoryList(); },
     categorySubmenu: elements.categorySubmenu,
     onError: message => {
         const feedback = document.getElementById('categoryFeedback');
@@ -206,14 +233,16 @@ const openFile = fileActions.open;
 const locateFile = fileActions.locate;
 const renameFile = async (path, newName) => {
     renameMetadataWarnings.delete(path);
-    await fileActions.rename(path, newName);
+    const result = await fileActions.rename(path, newName);
     const warning = renameMetadataWarnings.get(path);
     renameMetadataWarnings.delete(path);
     if (warning) setDesktopStatus(warning);
+    return result;
 };
 const copyToClipboard = fileActions.copyToClipboard;
 
 function syncViewVisibility() {
+    document.getElementById('categoryTools').hidden = state.isSearching || state.folderView.active;
     elements.categoryList.hidden = state.isSearching;
     elements.categoryList.style.display = elements.categoryList.hidden ? 'none' : 'block';
     elements.searchResults.hidden = !state.isSearching;
@@ -350,7 +379,7 @@ async function loadDesktopFiles() {
         }
         rebuildSearchIndex();
         if (nextFingerprint !== previousFingerprint && !state.folderView.active) renderCategoryList();
-        if (state.isSearching && state.searchQuery) searchFiles(state.searchQuery);
+        if (state.isSearching && nextFingerprint !== previousFingerprint) searchFiles(state.searchQuery);
         writeDesktopSnapshot(globalThis.localStorage, scannedFiles);
         lastSuccessfulScanAt = Date.now();
         if (!state.folderView.active) setDesktopStatus(`已同步 · 共 ${state.files.total_count} 个项目`);
@@ -374,10 +403,8 @@ async function loadDesktopFiles() {
     }
 }
 
-let searchGeneration = 0;
 function searchFiles(query) {
-    searchGeneration++;
-    state.searchResults = querySearchIndex(state.searchIndex, query);
+    state.searchResults = querySearchIndex(state.searchIndex, query, 201);
     renderSearchResults();
 }
 
@@ -410,6 +437,7 @@ function moveFileFocus(currentItem, key) {
 }
 
 document.addEventListener('keydown', async (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if (e.target.closest?.('#appearancePanel')) return;
     const activeDialog = [elements.renameDialog, elements.createCategoryDialog, elements.manageCategoriesDialog]
         .find(dialog => dialog && getComputedStyle(dialog).display !== 'none');
@@ -433,12 +461,29 @@ document.addEventListener('keydown', async (e) => {
         return;
     }
     
-    // 如果焦点在搜索框，不处理文件操作快捷键
+    const openMenu = [elements.contextMenu, elements.blankContextMenu].find(menu =>
+        menu.style.display === 'block' && !menu.classList.contains('closing'));
+    if (openMenu && (handleMenuKey(e, openMenu) || openMenu.contains(e.target))) return;
+    const file = e.target.closest?.('.file-item');
+    if (file && (e.key === 'ContextMenu' || e.shiftKey && e.key === 'F10')) {
+        e.preventDefault();
+        const rect = file.getBoundingClientRect();
+        showContextMenu(e, file, { x: rect.left + 12, y: rect.bottom });
+        elements.contextMenu.querySelector('[role=menuitem]').focus();
+        return;
+    }
+    if (e.key === 'F5') { e.preventDefault(); refreshCurrentView(); return; }
+    // 文本输入时不触发文件操作快捷键。
     if (document.activeElement === elements.searchInput) {
-        // ESC 清空搜索
         if (e.key === 'Escape') {
-            elements.searchInput.value = '';
-            elements.searchInput.dispatchEvent(new Event('input'));
+            setSearch('');
+        } else if (state.isSearching && ['ArrowDown', 'Enter'].includes(e.key)) {
+            const first = elements.searchResultsList.querySelector('.file-item');
+            if (!first) return;
+            e.preventDefault();
+            if (e.key === 'ArrowDown') first.focus();
+            else if (first.dataset.isFolder === 'true') await enterFolder(first.dataset);
+            else await openFile(first.dataset.path, first.dataset.appId);
         }
         return;
     }
@@ -458,7 +503,7 @@ document.addEventListener('keydown', async (e) => {
         const { path, name, isFolder, appId } = state.selectedFile;
         
         // Enter - 打开文件
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && focusedFile) {
             e.preventDefault();
             if (isFolder) {
                 await enterFolder({ path, name });
@@ -485,8 +530,10 @@ document.addEventListener('keydown', async (e) => {
     
     // ESC - 关闭右键菜单
     if (e.key === 'Escape') {
-        hideContextMenu();
-        if (state.folderView.active) navigateFolderBack();
+        if (getComputedStyle(elements.contextMenu).display !== 'none') hideContextMenu();
+        else if (getComputedStyle(elements.blankContextMenu).display !== 'none') hideBlankContextMenu();
+        else if (state.isSearching) { setSearch(''); elements.searchInput.focus(); }
+        else if (state.folderView.active) navigateFolderBack();
     }
     
     // Ctrl+F 或 / - 聚焦搜索框
@@ -496,11 +543,6 @@ document.addEventListener('keydown', async (e) => {
         elements.searchInput.select();
     }
     
-    // F5 - 刷新
-    if (e.key === 'F5') {
-        e.preventDefault();
-        refreshCurrentView();
-    }
 });
 
 // ============================================
@@ -595,7 +637,7 @@ elements.categoryList.addEventListener('click', (e) => {
             state.expandedCategories.add(category);
         }
         categoryMotion.setExpanded(item, willExpand, () => {
-            filesContainer.innerHTML = categoryFilesMarkup(category, filesForCategory(state, category));
+            filesContainer.innerHTML = categoryFilesMarkup(category, categoryFiles.get(category) || []);
             item.dataset.filesRendered = 'true';
             queueMicrotask(() => hydrateVisibleAppIcons(filesContainer));
         }, () => {
@@ -624,8 +666,10 @@ elements.categoryList.addEventListener('dblclick', (e) => {
 });
 
 elements.searchResultsList?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-clear-query]')) { elements.searchClear.click(); return; }
     const fileItem = e.target.closest('.file-item');
-    if (fileItem) selectFileItem(fileItem);
+    if (fileItem?.dataset.isFolder === 'true') void enterFolder(fileItem.dataset);
+    else if (fileItem) selectFileItem(fileItem);
 });
 
 elements.searchResultsList?.addEventListener('focusin', e => {
@@ -637,11 +681,7 @@ elements.searchResultsList?.addEventListener('dblclick', async (e) => {
     const fileItem = e.target.closest('.file-item');
     if (fileItem) {
         const path = fileItem.dataset.path;
-        if (path && fileItem.dataset.isFolder === 'true') {
-            elements.searchInput.value = '';
-            elements.searchInput.dispatchEvent(new Event('input'));
-            await enterFolder({ path, name: fileItem.dataset.name });
-        } else if (path) {
+        if (path && fileItem.dataset.isFolder !== 'true') {
             await openFile(path, fileItem.dataset.appId || '');
         }
     }
@@ -650,61 +690,67 @@ elements.searchResultsList?.addEventListener('dblclick', async (e) => {
 // 右键菜单
 let contextMenuCloseTimer = null, blankContextMenuCloseTimer = null;
 
-function showContextMenu(e, fileItem) {
+function handleMenuKey(event, menu) {
+    const current = event.target.closest('[role=menuitem]');
+    const submenu = current?.closest('.submenu');
+    const parent = menu.querySelector('.has-submenu');
+    const items = [...(submenu || menu).children].filter(item => item.matches('[role=menuitem]:not([hidden])'));
+    const index = items.indexOf(current);
+    switch (event.key) {
+        case 'ArrowDown': items[(index + 1) % items.length]?.focus(); break;
+        case 'ArrowUp': items[(index < 0 ? items.length - 1 : index + items.length - 1) % items.length]?.focus(); break;
+        case 'Home': items[0]?.focus(); break;
+        case 'End': items.at(-1)?.focus(); break;
+        case 'ArrowRight':
+        case 'Enter':
+        case ' ':
+            if (parent && current === parent) {
+                openCategorySubmenu();
+                elements.categorySubmenu.querySelector('.submenu-item')?.focus();
+            } else if (event.key !== 'ArrowRight') current?.click();
+            break;
+        case 'ArrowLeft':
+        case 'Escape':
+            if (submenu) { parent.classList.remove('is-open'); parent.focus(); }
+            else {
+                hideContextMenu(); hideBlankContextMenu();
+                const selected = currentView().querySelector('.file-item.selected');
+                (selected || elements.searchInput).focus({ preventScroll: true });
+            }
+            break;
+        case 'Tab': hideContextMenu(); hideBlankContextMenu(); return true;
+        default: return false;
+    }
+    event.preventDefault();
+    return true;
+}
+for (const item of document.querySelectorAll('.context-menu [role=menuitem]')) item.tabIndex = -1;
+
+function positionMenu(menu, x, y) {
+    menu.style.display = 'block';
+    const margin = 6;
+    const left = Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin));
+    const roomBelow = window.innerHeight - y - margin;
+    const top = roomBelow >= menu.offsetHeight ? y : Math.max(margin, y - menu.offsetHeight);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+}
+
+function showContextMenu(e, fileItem, point = { x: e.clientX, y: e.clientY }) {
     clearTimeout(contextMenuCloseTimer);
     elements.contextMenu.classList.remove('closing');
     e.preventDefault();
     hideBlankContextMenu();
     
-    state.selectedFile = {
-        path: fileItem.dataset.path,
-        name: fileItem.dataset.name,
-        isFolder: fileItem.dataset.isFolder === 'true',
-        appId: fileItem.dataset.appId || '',
-    };
+    selectFileItem(fileItem);
+    elements.contextMenu.querySelector('[data-action="rename"]').hidden = !!fileItem.dataset.appId;
     
     // 更新分类子菜单
     updateCategorySubmenu();
     
-    elements.contextMenu.style.display = 'block';
-    elements.contextMenu.style.left = `${e.clientX}px`;
-    elements.contextMenu.style.top = `${e.clientY}px`;
-    // 重置方向类
-    elements.contextMenu.classList.remove('menu-up');
-    
-    // 确保菜单不超出窗口，并调整子菜单方向
-    requestAnimationFrame(() => {
-        const rect = elements.contextMenu.getBoundingClientRect();
-        let menuLeft = e.clientX;
-        let menuTop = e.clientY;
-        
-        // 水平方向调整
-        if (rect.right > window.innerWidth) {
-            menuLeft = window.innerWidth - rect.width - 10;
-            elements.contextMenu.style.left = `${menuLeft}px`;
-        }
-        
-        // 垂直方向调整 - 如果菜单底部超出窗口，向上展开
-        if (rect.bottom > window.innerHeight) {
-            // 从点击位置向上展开
-            menuTop = e.clientY - rect.height;
-            if (menuTop < 0) menuTop = 10; // 确保不超出顶部
-            elements.contextMenu.style.top = `${menuTop}px`;
-            elements.contextMenu.classList.add('menu-up');
-        }
-        
-        // 检查子菜单是否需要向左展开
-        const submenu = elements.categorySubmenu;
-        if (submenu) {
-            const menuRight = menuLeft + rect.width;
-            const submenuWidth = 170; // 估算子菜单宽度
-            if (menuRight + submenuWidth > window.innerWidth) {
-                submenu.classList.add('submenu-left');
-            } else {
-                submenu.classList.remove('submenu-left');
-            }
-        }
-    });
+    positionMenu(elements.contextMenu, point.x, point.y);
+    elements.categorySubmenu.scrollTop = 0;
+
 }
 
 function hideContextMenu() {
@@ -725,25 +771,8 @@ function showBlankContextMenu(e) {
     elements.blankContextMenu.classList.remove('closing');
     hideContextMenu();
     
-    elements.blankContextMenu.style.display = 'block';
-    elements.blankContextMenu.style.left = `${e.clientX}px`;
-    elements.blankContextMenu.style.top = `${e.clientY}px`;
-    elements.blankContextMenu.classList.remove('menu-up');
-    
-    requestAnimationFrame(() => {
-        const rect = elements.blankContextMenu.getBoundingClientRect();
-        let menuTop = e.clientY;
-        
-        if (rect.right > window.innerWidth) {
-            elements.blankContextMenu.style.left = `${window.innerWidth - rect.width - 10}px`;
-        }
-        if (rect.bottom > window.innerHeight) {
-            menuTop = e.clientY - rect.height;
-            if (menuTop < 0) menuTop = 10;
-            elements.blankContextMenu.style.top = `${menuTop}px`;
-            elements.blankContextMenu.classList.add('menu-up');
-        }
-    });
+    positionMenu(elements.blankContextMenu, e.clientX, e.clientY);
+
 }
 
 function hideBlankContextMenu() {
@@ -760,9 +789,6 @@ elements.categoryList.addEventListener('contextmenu', (e) => {
     const fileItem = e.target.closest('.file-item');
     if (fileItem) {
         showContextMenu(e, fileItem);
-    } else {
-        // 空白区域右键
-        showBlankContextMenu(e);
     }
 });
 
@@ -800,6 +826,7 @@ elements.contextMenu.addEventListener('click', async (e) => {
     
     const action = menuItem.dataset.action;
     const { path, name, appId } = state.selectedFile;
+    if (elements.contextMenu.contains(document.activeElement)) currentView().querySelector('.file-item.selected')?.focus({ preventScroll: true });
     
     switch (action) {
         case 'open':
@@ -840,7 +867,10 @@ elements.categorySubmenu?.addEventListener('click', async (e) => {
             await loadDesktopFiles();
         } catch (error) { setDesktopStatus(`${saved ? '应用分类已保存，刷新失败' : '应用分类保存失败'} · ${String(error)}`); }
     } else {
-        moveFileToCategory(path, categoryKey === 'null' ? null : categoryKey);
+        if (moveFileToCategory(path, categoryKey === 'null' ? null : categoryKey)) {
+            const category = state.customCategories.find(item => item.key === categoryKey);
+            setDesktopStatus(category ? `已归入「${category.name}」` : '已恢复默认分类');
+        }
     }
 });
 
@@ -871,15 +901,20 @@ elements.blankContextMenu?.addEventListener('click', async (e) => {
 // ============================================
 let selectedCategoryIcon = '📁';
 
+document.getElementById('addCategory').addEventListener('click', showCreateCategoryDialog);
+document.getElementById('manageCategories').addEventListener('click', showManageCategoriesDialog);
+
 function showCreateCategoryDialog() {
     elements.createCategoryDialog.style.display = 'flex';
     elements.createCategoryDialog.classList.remove('closing');
     elements.categoryNameInput.value = '';
+    elements.categoryNameInput.setCustomValidity('');
     selectedCategoryIcon = '📁';
     
     // 重置图标选择
     elements.iconPicker.querySelectorAll('.icon-option').forEach(opt => {
         opt.classList.toggle('selected', opt.dataset.icon === '📁');
+        opt.setAttribute('aria-pressed', String(opt.dataset.icon === '📁'));
     });
     
     requestAnimationFrame(() => {
@@ -888,11 +923,8 @@ function showCreateCategoryDialog() {
 }
 
 function hideCreateCategoryDialog() {
-    elements.createCategoryDialog.classList.add('closing');
-    setTimeout(() => {
-        elements.createCategoryDialog.style.display = 'none';
-        elements.createCategoryDialog.classList.remove('closing');
-    }, 150);
+    elements.createCategoryDialog.style.display = 'none';
+    document.getElementById('addCategory').focus({ preventScroll: true });
 }
 
 elements.iconPicker?.addEventListener('click', (e) => {
@@ -901,8 +933,10 @@ elements.iconPicker?.addEventListener('click', (e) => {
     
     elements.iconPicker.querySelectorAll('.icon-option').forEach(opt => {
         opt.classList.remove('selected');
+        opt.setAttribute('aria-pressed', 'false');
     });
     option.classList.add('selected');
+    option.setAttribute('aria-pressed', 'true');
     selectedCategoryIcon = option.dataset.icon;
 });
 
@@ -931,8 +965,6 @@ elements.categoryNameInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
         e.preventDefault();
         elements.createCategoryConfirmBtn.click();
-    } else if (e.key === 'Escape') {
-        hideCreateCategoryDialog();
     }
 });
 
@@ -940,6 +972,7 @@ elements.categoryNameInput?.addEventListener('keydown', (e) => {
 // 管理分类对话框
 // ============================================
 function showManageCategoriesDialog() {
+    pendingCategoryRemoval = null;
     renderManageCategoriesList();
     elements.manageCategoriesDialog.style.display = 'flex';
     elements.manageCategoriesDialog.classList.remove('closing');
@@ -947,13 +980,11 @@ function showManageCategoriesDialog() {
 }
 
 function hideManageCategoriesDialog() {
-    elements.manageCategoriesDialog.classList.add('closing');
-    setTimeout(() => {
-        elements.manageCategoriesDialog.style.display = 'none';
-        elements.manageCategoriesDialog.classList.remove('closing');
-    }, 150);
+    elements.manageCategoriesDialog.style.display = 'none';
+    document.getElementById('manageCategories').focus({ preventScroll: true });
 }
 
+let pendingCategoryRemoval = null;
 function renderManageCategoriesList() {
     if (state.customCategories.length === 0) {
         elements.customCategoriesList.innerHTML = `
@@ -964,28 +995,40 @@ function renderManageCategoriesList() {
         return;
     }
     
+    const groups = groupCategoryFiles(state);
     elements.customCategoriesList.innerHTML = state.customCategories.map(cat => {
-        const fileCount = filesForCategory(state, cat.key).length;
+        const fileCount = groups.get(cat.key)?.length || 0;
         return `
             <div class="category-manage-item" data-key="${cat.key}">
                 <span class="category-manage-icon">${cat.icon}</span>
                 <span class="category-manage-name">${escapeHtml(cat.name)}</span>
                 <span class="category-manage-count">${fileCount} 个文件</span>
-                <button class="category-delete-btn" data-key="${cat.key}" title="删除分类">✕</button>
+                ${pendingCategoryRemoval === cat.key
+                    ? '<button type="button" class="category-remove-cancel">取消</button><button type="button" class="category-remove-confirm">确认移除</button>'
+                    : `<button type="button" class="category-delete-btn" data-key="${cat.key}" aria-label="移除分类 ${escapeHtml(cat.name)}" title="移除分类">×</button>`}
+                ${pendingCategoryRemoval === cat.key ? '<small class="category-remove-note">移除后，文件会恢复到默认分类。</small>' : ''}
             </div>
         `;
     }).join('');
 }
 
 elements.customCategoriesList?.addEventListener('click', (e) => {
-    const deleteBtn = e.target.closest('.category-delete-btn');
-    if (deleteBtn) {
-        const key = deleteBtn.dataset.key;
-        if (confirm('确定要删除这个分类吗？分类中的文件将恢复到默认分类。')) {
-            deleteCategory(key);
-            renderManageCategoriesList();
+    const row = e.target.closest('.category-manage-item');
+    if (!row || !e.target.closest('button')) return;
+    const key = row.dataset.key;
+    if (e.target.closest('.category-remove-confirm')) {
+        if (!deleteCategory(key)) {
+            row.querySelector('.category-remove-note').textContent = categoryController.error;
+            return;
         }
     }
+    pendingCategoryRemoval = e.target.closest('.category-delete-btn') ? key : null;
+    renderManageCategoriesList();
+    const next = elements.customCategoriesList.querySelector('.category-remove-cancel')
+        || [...elements.customCategoriesList.querySelectorAll('.category-delete-btn')].find(button => button.dataset.key === key)
+        || elements.manageCategoriesCloseBtn;
+    next.focus();
+
 });
 
 elements.manageCategoriesCloseBtn?.addEventListener('click', () => {
@@ -993,10 +1036,13 @@ elements.manageCategoriesCloseBtn?.addEventListener('click', () => {
 });
 
 // 重命名对话框
+let renameTarget = null;
 function showRenameDialog(path, name) {
     elements.renameDialog.style.display = 'flex';
     elements.renameDialog.classList.remove('closing');
     elements.renameInput.value = name;
+    document.getElementById('renameError').textContent = '';
+    renameTarget = { path, name };
     
     // 延迟focus以确保动画流畅
     requestAnimationFrame(() => {
@@ -1010,74 +1056,85 @@ function showRenameDialog(path, name) {
         }
     });
     
-    state.selectedFile = { path, name };
 }
 
 function hideRenameDialog() {
-    if (elements.renameDialog.style.display === 'none') return;
-    elements.renameDialog.classList.add('closing');
-    setTimeout(() => {
-        elements.renameDialog.style.display = 'none';
-        elements.renameDialog.classList.remove('closing');
-    }, 250);
+    if (!renameTarget || elements.renameConfirmBtn.disabled) return;
+    elements.renameDialog.style.display = 'none';
+    const target = [...currentView().querySelectorAll('.file-item')].find(row => row.dataset.path === renameTarget.path);
+    (target || elements.searchInput).focus({ preventScroll: true });
+    renameTarget = null;
 }
 
 elements.renameCancelBtn.addEventListener('click', hideRenameDialog);
 
 elements.renameConfirmBtn.addEventListener('click', async () => {
+    if (!renameTarget || elements.renameConfirmBtn.disabled) return;
     const newName = elements.renameInput.value.trim();
-    if (newName && newName !== state.selectedFile.name) {
-        await renameFile(state.selectedFile.path, newName);
+    const errorLabel = document.getElementById('renameError');
+    if (!newName) { errorLabel.textContent = '请输入新名称'; elements.renameInput.focus(); return; }
+    if (newName !== renameTarget.name) {
+        const { renameConfirmBtn, renameCancelBtn, renameInput } = elements;
+        renameConfirmBtn.disabled = renameCancelBtn.disabled = renameInput.readOnly = true;
+        renameConfirmBtn.textContent = '保存中…';
+        errorLabel.textContent = '';
+        let result;
+        try { result = await renameFile(renameTarget.path, newName); }
+        finally {
+            renameConfirmBtn.disabled = renameCancelBtn.disabled = renameInput.readOnly = false;
+            renameConfirmBtn.textContent = '保存';
+        }
+        if (result.error) { errorLabel.textContent = result.error; renameInput.focus(); return; }
+        renameTarget.path = result.newPath;
     }
     hideRenameDialog();
 });
 
 elements.renameInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
         elements.renameConfirmBtn.click();
-    } else if (e.key === 'Escape') {
-        hideRenameDialog();
     }
 });
 
 // 搜索功能
-let searchTimeout = null;
+for (const [command, category] of Object.entries(SEARCH_COMMANDS)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.command = command;
+    button.innerHTML = `<code>${command}</code> ${CATEGORIES[category].name}`;
+    elements.commandHint.append(button);
+}
 
-elements.searchInput.addEventListener('input', (e) => {
-    const query = e.target.value;
+function applySearch() {
+    const query = elements.searchInput.value.trim();
     state.searchQuery = query;
-    
-    // 显示/隐藏清除按钮
-    elements.searchClear.style.display = query ? 'block' : 'none';
-    
-    // 显示命令提示
-    const isCommand = query.startsWith('/');
-    elements.commandHint.classList.toggle('visible', isCommand && query.length < 4);
-    
-    // 切换搜索模式
-    if (query) {
-        state.isSearching = true;
-        elements.categoryList.style.display = 'none';
-        elements.searchResults.style.display = 'block';
-        
-        // 防抖搜索
-        clearTimeout(searchTimeout);
-        searchTimeout = setTimeout(() => {
-            searchFiles(query);
-        }, 200);
-    } else {
-        searchGeneration++;
-        clearTimeout(searchTimeout);
-        state.isSearching = false;
-        elements.categoryList.style.display = 'block';
-        elements.searchResults.style.display = 'none';
+    state.isSearching = !!query;
+    elements.searchClear.style.display = elements.searchInput.value ? 'grid' : 'none';
+    elements.commandHint.classList.toggle('visible', query.startsWith('/') && query.length <= 2);
+    for (const button of elements.commandHint.children) {
+        button.setAttribute('aria-pressed', String(query.toLowerCase() === button.dataset.command));
     }
+    if (query) searchFiles(query);
+    elements.searchResults.scrollTop = 0;
     syncViewVisibility();
-});
+}
 
+function setSearch(value) {
+    elements.searchInput.value = value;
+    applySearch();
+}
+
+elements.searchInput.addEventListener('input', event => { if (!event.isComposing) applySearch(); });
+elements.searchInput.addEventListener('compositionend', applySearch);
+elements.commandHint.addEventListener('click', event => {
+    const button = event.target.closest('[data-command]');
+    if (!button) return;
+    setSearch(button.dataset.command + ' ');
+    elements.searchInput.focus();
+});
 elements.searchClear.addEventListener('click', () => {
-    elements.searchInput.value = '';
-    elements.searchInput.dispatchEvent(new Event('input'));
+    setSearch('');
     elements.searchInput.focus();
 });
 
@@ -1093,8 +1150,6 @@ elements.refreshBtn.addEventListener('click', () => {
 // 监听窗口显示/隐藏事件，隐藏时关闭右键菜单并清除拖动状态
 document.addEventListener('visibilitychange', async () => {
     if (document.hidden) {
-        clearTimeout(searchTimeout);
-        searchGeneration++;
         hideContextMenu();
         hideRenameDialog();
         closeAppearance();
@@ -1117,10 +1172,27 @@ document.addEventListener('visibilitychange', async () => {
 const moveCategoryMenuItem = elements.contextMenu.querySelector('.menu-item.has-submenu');
 let submenuCloseTimer = null;
 function cancelSubmenuClose() { clearTimeout(submenuCloseTimer); submenuCloseTimer = null; }
-function openCategorySubmenu() { cancelSubmenuClose(); moveCategoryMenuItem?.classList.add('is-open'); }
+function openCategorySubmenu() {
+    cancelSubmenuClose();
+    const anchor = moveCategoryMenuItem.getBoundingClientRect();
+    const submenu = elements.categorySubmenu;
+    const gap = 5, margin = 6;
+    const roomRight = window.innerWidth - anchor.right;
+    const openLeft = roomRight < submenu.offsetWidth + gap + margin && anchor.left > roomRight;
+    const x = openLeft ? anchor.left - submenu.offsetWidth - gap : anchor.right + gap;
+    const left = Math.max(margin, Math.min(x, window.innerWidth - submenu.offsetWidth - margin));
+    const top = Math.max(margin, Math.min(anchor.top, window.innerHeight - submenu.offsetHeight - margin));
+    submenu.classList.toggle('submenu-left', openLeft);
+    submenu.style.left = `${left - anchor.left}px`;
+    submenu.style.top = `${top - anchor.top}px`;
+    moveCategoryMenuItem.classList.add('is-open');
+}
+function closeUnfocusedSubmenu() {
+    if (!elements.categorySubmenu.contains(document.activeElement)) moveCategoryMenuItem.classList.remove('is-open');
+}
 function scheduleSubmenuClose() {
     cancelSubmenuClose();
-    submenuCloseTimer = setTimeout(() => moveCategoryMenuItem?.classList.remove('is-open'), 260);
+    submenuCloseTimer = setTimeout(closeUnfocusedSubmenu, 260);
 }
 moveCategoryMenuItem?.addEventListener('pointerenter', openCategorySubmenu);
 moveCategoryMenuItem?.addEventListener('pointerleave', scheduleSubmenuClose);

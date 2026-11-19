@@ -87,7 +87,7 @@ export function createCategoryController({ state, storage, renderCategories, cat
     function updateSubmenu() {
         if (!categorySubmenu) return;
         let html = `
-            <div class="submenu-item" data-category="null">
+            <div class="submenu-item" role="menuitem" tabindex="-1" data-category="null">
                 <span class="submenu-icon">🔄</span>
                 <span class="submenu-text">恢复默认分类</span>
             </div>
@@ -95,7 +95,7 @@ export function createCategoryController({ state, storage, renderCategories, cat
         if (state.customCategories.length) {
             html += '<div class="submenu-divider"></div>';
             html += state.customCategories.map(category => `
-                <div class="submenu-item" data-category="${category.key}">
+                <div class="submenu-item" role="menuitem" tabindex="-1" data-category="${category.key}">
                     <span class="submenu-icon">${category.icon}</span>
                     <span class="submenu-text">${escapeHtml(category.name)}</span>
                 </div>

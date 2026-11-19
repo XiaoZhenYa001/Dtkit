@@ -380,7 +380,25 @@ def test_pagination_layout_and_preview(browser, base_url, errors):
     preview.close()
 
 
+
+def test_application_groups(browser, base_url, errors):
+    setup = r"""
+window.__contextItems[0].command = '"C:\\Program Files\\Editor\\Editor.exe" "%1"';
+window.__contextItems[2].command = 'C:\\Program Files\\Editor\\Shell.dll';
+"""
+    page = open_panel(browser, base_url, errors, setup=setup)
+    view = tool_view(page)
+    heading = view.locator('.context-group-heading').first
+    expect(heading).to_contain_text('Editor')
+    expect(heading).to_contain_text('2 项')
+    assert item_row(page, 'verb-user').evaluate("el => el.previousElementSibling.classList.contains('context-group-heading')") or item_row(page, 'managed-verb').evaluate("el => el.previousElementSibling.classList.contains('context-group-heading')")
+    view.locator('#contextSearch').fill('PDF')
+    expect(item_row(page, 'managed-verb')).to_be_visible()
+    expect(item_row(page, 'verb-user')).to_have_count(0)
+    page.close()
+
 def run_suite(browser, base_url, errors):
+    test_application_groups(browser, base_url, errors)
     test_scan_and_filters(browser, base_url, errors)
     test_toggle_and_confirmation(browser, base_url, errors)
     test_failures_and_retry(browser, base_url, errors)

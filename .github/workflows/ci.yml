@@ -76,3 +76,30 @@ jobs:
           python tests/desktop-launcher-polish-ui-smoke.py
           python tests/desktop-space-settings-ui-smoke.py
           python tests/desktop-space-activation-ui-smoke.py
+      - name: Check page recovery and memo production CSP
+        run: |
+          python tests/multi-page-ui-smoke.py
+          python tests/memo-ui-smoke.py
+
+  sendinfo:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated receiver test dependencies
+        run: python -m pip install cryptography psutil pillow zxing-cpp
+      - name: Check receiver formatting and lints
+        run: |
+          cargo fmt --manifest-path components/sendinfo-receiver/Cargo.toml -- --check
+          cargo clippy --manifest-path components/sendinfo-receiver/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Test TLS, concurrent phones, native window and memory
+        run: npm run test:sendinfo

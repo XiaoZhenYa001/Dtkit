@@ -66,25 +66,28 @@ function ordinaryDesktopFiles(state, applications) {
     return [...byPath.values()];
 }
 
-export function filesForCategory(state, categoryKey) {
-    if (typeof categoryKey !== 'string') return [];
+export function groupCategoryFiles(state) {
     const applications = uniqueFiles(state.files?.applications || []);
-    if (categoryKey === 'managed-apps') {
-        return orderCategoryFiles(state, categoryKey, applications.filter(file => file.app_manual));
+    const groups = new Map([
+        ['managed-apps', applications.filter(file => file.app_manual)],
+        ['recent', [...(state.files?.recent || [])]]
+    ]);
+    function append(key, file) {
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(file);
     }
-    const categoryApps = applications.filter(file =>
-        resolveApplicationCategoryKey(file, state.customCategories) === categoryKey);
-    if (categoryKey === 'recent') {
-        return orderCategoryFiles(state, categoryKey, uniqueFiles([...(state.files?.recent || []), ...categoryApps]));
+    for (const { file, categoryKey } of ordinaryDesktopFiles(state, applications)) {
+        const assignment = state.fileCategories?.[file.path];
+        append(isValidFileCategoryKey(assignment, state.customCategories) ? assignment : categoryKey, file);
     }
-    if (!isValidFileCategoryKey(categoryKey, state.customCategories)) return [];
-    const files = ordinaryDesktopFiles(state, applications)
-        .filter(({ file, categoryKey: naturalCategory }) => {
-            const assignment = state.fileCategories?.[file.path];
-            return (isValidFileCategoryKey(assignment, state.customCategories) ? assignment : naturalCategory) === categoryKey;
-        })
-        .map(entry => entry.file);
-    return orderCategoryFiles(state, categoryKey, [...files, ...categoryApps]);
+    for (const file of applications) append(resolveApplicationCategoryKey(file, state.customCategories), file);
+    groups.set('recent', uniqueFiles(groups.get('recent')));
+    for (const [key, files] of groups) groups.set(key, orderCategoryFiles(state, key, files));
+    return groups;
+}
+
+export function filesForCategory(state, key) {
+    return groupCategoryFiles(state).get(key) || [];
 }
 
 export function categoryFilesMarkup(categoryKey, files) {
@@ -94,32 +97,32 @@ export function categoryFilesMarkup(categoryKey, files) {
         : '';
 }
 
-export function renderCategoryListMarkup(state) {
+export function renderCategoryListMarkup(state, groups = groupCategoryFiles(state)) {
     const categoryOrder = ['recent', 'document', 'image', 'video', 'audio', 'archive', 'program', 'folder', 'other'];
     let html = '';
     const categoryName = (key, fallback) => {
         const name = state.categoryPreferences?.names?.[key];
         return typeof name === 'string' && name.trim() ? name.trim() : fallback;
     };
-    const manualApps = filesForCategory(state, 'managed-apps');
+    const manualApps = groups.get('managed-apps');
     if (manualApps.length) {
         const categoryKey = 'managed-apps';
         const isExpanded = state.expandedCategories.has(categoryKey);
         html += `<div class="category-item managed-app-category ${isExpanded ? 'expanded' : ''}" data-category="${categoryKey}" data-files-rendered="${isExpanded}"><button class="category-header" type="button" data-category="${categoryKey}" aria-expanded="${isExpanded}"><span class="category-icon"><i class="ri-apps-2-line"></i></span><span class="category-name">我的应用</span><span class="category-count">${manualApps.length}</span><span class="category-arrow">▶</span></button><div class="category-files">${isExpanded ? categoryFilesMarkup(categoryKey, manualApps) : ''}</div></div>`;
     }
     for (const category of state.customCategories || []) {
-        const files = filesForCategory(state, category.key);
+        const files = groups.get(category.key) || [];
         const isExpanded = state.expandedCategories.has(category.key);
         html += `<div class="category-item custom-category ${isExpanded ? 'expanded' : ''}" data-category="${escapeAttribute(category.key)}" data-files-rendered="${isExpanded}"><button class="category-header" type="button" data-category="${escapeAttribute(category.key)}" aria-expanded="${isExpanded}"><span class="category-icon">${escapeHtml(category.icon)}</span><span class="category-name">${escapeHtml(categoryName(category.key, category.name))}</span><span class="category-count">${files.length}</span><span class="category-arrow">▶</span></button><div class="category-files">${isExpanded ? categoryFilesMarkup(category.key, files) : ''}</div></div>`;
     }
     for (const category of collectApplicationCategoryGroups(state.files?.applications, state.customCategories, state.fileCategories)) {
-        const files = filesForCategory(state, category.key);
+        const files = groups.get(category.key) || [];
         const isExpanded = state.expandedCategories.has(category.key);
         html += `<div class="category-item app-category ${isExpanded ? 'expanded' : ''}" data-category="${escapeAttribute(category.key)}" data-files-rendered="${isExpanded}"><button class="category-header" type="button" data-category="${escapeAttribute(category.key)}" aria-expanded="${isExpanded}"><span class="category-icon"><i class="ri-apps-2-line"></i></span><span class="category-name">${escapeHtml(categoryName(category.key, category.name))}</span><span class="category-count">${files.length}</span><span class="category-arrow">▶</span></button><div class="category-files">${isExpanded ? categoryFilesMarkup(category.key, files) : ''}</div></div>`;
     }
     for (const categoryKey of categoryOrder) {
         const config = CATEGORIES[categoryKey];
-        const files = filesForCategory(state, categoryKey);
+        const files = groups.get(categoryKey) || [];
         if (!files.length && categoryName(categoryKey, '') === '') continue;
         const isExpanded = state.expandedCategories.has(categoryKey);
         html += `<div class="category-item ${isExpanded ? 'expanded' : ''}" data-category="${categoryKey}" data-files-rendered="${isExpanded}"><button class="category-header" type="button" data-category="${categoryKey}" aria-expanded="${isExpanded}"><span class="category-icon"><i class="${config.icon}"></i></span><span class="category-name">${escapeHtml(categoryName(categoryKey, config.name))}</span><span class="category-count">${files.length}</span><span class="category-arrow">▶</span></button><div class="category-files">${isExpanded ? categoryFilesMarkup(categoryKey, files) : ''}</div></div>`;

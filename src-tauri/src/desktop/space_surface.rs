@@ -3,6 +3,14 @@
 #[path = "space_composition.rs"]
 mod composition;
 
+#[cfg(windows)]
+pub(crate) fn is_foreground(window: &tauri::WebviewWindow) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    window
+        .hwnd()
+        .is_ok_and(|hwnd| unsafe { GetForegroundWindow().0 == hwnd.0 })
+}
+
 /// Windows' accessibility preference also applies while the renderer is busy.
 pub(crate) fn system_reduced_motion() -> bool {
     #[cfg(windows)]
@@ -15,7 +23,7 @@ pub(crate) fn system_reduced_motion() -> bool {
             },
         };
         let mut enabled = BOOL(1);
-        return unsafe {
+        unsafe {
             SystemParametersInfoW(
                 SPI_GETCLIENTAREAANIMATION,
                 0,
@@ -24,7 +32,7 @@ pub(crate) fn system_reduced_motion() -> bool {
             )
         }
         .is_ok()
-            && !enabled.as_bool();
+            && !enabled.as_bool()
     }
     #[cfg(not(windows))]
     false

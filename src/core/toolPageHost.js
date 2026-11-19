@@ -4,39 +4,14 @@ import { showToast } from './utils.js';
 import '../css/tool-pages.css';
 import { createToolLoading } from './toolLoading.js';
 
-const WORKSPACE_KEY = 'dtkit_tool_workspace_v1';
-const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
-const validId = value => typeof value === 'string' && /^[\w-]{1,96}$/.test(value);
-
-export function readToolWorkspace(getTool) {
-    try {
-        const source = localStorage.getItem(WORKSPACE_KEY);
-        if (!source || source.length > MAX_JOURNAL_BYTES) return null;
-        const journal = JSON.parse(source);
-        if (journal.version !== 1 || !Array.isArray(journal.tabs) || journal.tabs.length > 64) return null;
-        const tabs = journal.tabs.filter(tab => validId(tab?.id) && Array.isArray(tab.history) && tab.history.length <= 128)
-            .map(tab => {
-                const history = tab.history.filter(item => item && (!item.toolId || item.toolId === 'settings' || getTool(item.toolId)))
-                    .map(item => ({ toolId: item.toolId || null, viewType: ['toolLibrary', 'favorites', 'settings'].includes(item.viewType) ? item.viewType : 'toolLibrary',
-                        ...(validId(item.instanceId) ? { instanceId: item.instanceId } : {}), scrollTop: Math.max(0, Number(item.scrollTop) || 0) }));
-                const historyIndex = Math.min(history.length - 1, Math.max(0, Number(tab.historyIndex) || 0));
-                const current = history[historyIndex] || { toolId: null, viewType: 'toolLibrary' };
-                return { id: tab.id, title: typeof tab.title === 'string' ? tab.title.slice(0, 100) : '工具库',
-                    icon: getTool(current.toolId)?.icon || 'ri-apps-2-line', badge: '工具', history, historyIndex,
-                    ...current, active: false };
-            }).filter(tab => tab.history.length);
-        if (!tabs.length || new Set(tabs.map(tab => tab.id)).size !== tabs.length) return null;
-        const activeTabId = tabs.some(tab => tab.id === journal.activeTabId) ? journal.activeTabId : tabs[0].id;
-        const pages = new Map();
-        for (const entry of Array.isArray(journal.pages) ? journal.pages.slice(0, 256) : []) {
-            if (validId(entry?.instanceId) && getTool(entry.toolId) && entry.schema === 1) pages.set(entry.instanceId, entry);
-        }
-        return { tabs, activeTabId, pages };
-    } catch { return null; }
-}
+import { WORKSPACE_KEY, MAX_JOURNAL_BYTES, validId } from './toolWorkspace.js';
+export { readToolWorkspace } from './toolWorkspace.js';
 
 export function createToolPageHost({ contentArea, getTool, appState, onNewPage, onRename }) {
     const frames = new Map();
+    const retainedFrames = 8;
+    let visit = 0;
+    let trimming = false;
     let currentId = null;
     let powerSuspended = false;
     let shortcutDisposer = null;
@@ -190,6 +165,7 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
             entry = { frame, loading, ready: false, toolId: tab.toolId, instanceId: tab.instanceId, suspended: true };
             frames.set(tab.instanceId, entry); container.append(frame, loading.element);
         }
+        entry.lastUsed = ++visit;
         currentId = tab.instanceId;
         toolbarTitle.textContent = `${tool.name} · 页面工具`;
         toggle.hidden = false;
@@ -212,6 +188,31 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
         entry.loading.element.dataset.paused = String(powerSuspended);
         container.setAttribute('aria-busy', String(!entry.ready));
         lifecycle(entry, powerSuspended);
+        trimFrames();
+    }
+    async function trimFrames() {
+        if (trimming || frames.size <= retainedFrames) return;
+        trimming = true;
+        try {
+            const oldest = [...frames.values()].sort((a, b) => a.lastUsed - b.lastUsed);
+            for (const entry of oldest) {
+                if (frames.size <= retainedFrames) break;
+                const runtime = entry.frame.contentWindow?.__DTKIT_TOOL_PAGE__;
+                if (entry.instanceId === currentId || !entry.ready || !runtime?.snapshot().canRelease) continue;
+                await runtime.flush();
+                if (entry.instanceId === currentId || frames.get(entry.instanceId) !== entry) continue;
+                const snapshot = runtime.snapshot();
+                if (!snapshot.canRelease) continue;
+                snapshots.set(entry.instanceId, snapshot);
+                // Persist synchronously before destroying this DOM. Quota/write failure retains it.
+                writeJournal();
+                frames.delete(entry.instanceId);
+                const disposing = runtime.dispose();
+                entry.frame.remove(); entry.loading.dispose();
+                await disposing;
+            }
+        } catch (error) { console.warn('旧页面暂未释放，内容仍保留', error); }
+        finally { trimming = false; }
     }
     async function remove(id) {
         const entry = frames.get(id); if (!entry) return;
@@ -252,10 +253,13 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
             const value = prepareSleep ? await runtime.flush() : runtime.snapshot();
             snapshots.set(id, value); if (!value.canRelease) canRelease = false;
         }
+        writeJournal();
+        return canRelease;
+    }
+    function writeJournal() {
         const journal = JSON.stringify({ version: 1, tabs: appState.tabs, activeTabId: appState.activeTabId, pages: [...snapshots.values()] });
         if (journal.length > MAX_JOURNAL_BYTES) throw new Error('页面草稿超过本机保存上限，已保留休眠界面');
         localStorage.setItem(WORKSPACE_KEY, journal);
-        return canRelease;
     }
     const receive = event => {
         if (event.origin !== location.origin || !['dtkit-tool-page-ready', 'dtkit-tool-page-stage', 'dtkit-tool-page-failed'].includes(event.data?.type)) return;
@@ -267,6 +271,7 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
         if (entry.instanceId === currentId) container.setAttribute('aria-busy', 'false');
         lifecycle(entry, entry.suspended);
         if (entry.instanceId === currentId) renderToolSection();
+        trimFrames();
     };
     window.addEventListener('message', receive);
     window.addEventListener('dtkit:power-state', event => {

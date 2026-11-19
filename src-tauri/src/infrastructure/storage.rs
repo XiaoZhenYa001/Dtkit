@@ -614,6 +614,8 @@ pub(crate) async fn migrate_storage_root(
         let _alarm_guard = alarms.migration_guard()?;
         let puzzles = migration_app.state::<super::clipboard_puzzle::PuzzleManager>();
         let _puzzle_guard = puzzles.migration_guard()?;
+        let memos = migration_app.state::<super::memos::MemoManager>();
+        let _memo_guard = memos.migration_guard()?;
         let manager = migration_app.state::<StorageManager>();
         let current = manager.layout()?;
         let bootstrap_file = manager.bootstrap_file()?;

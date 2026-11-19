@@ -28,8 +28,13 @@ export function createFileActions({
     }
 
     async function rename(oldPath, newName) {
+        let newPath;
         try {
-            const newPath = await invoke('desktop_rename_file', { oldPath, newName });
+            newPath = await invoke('desktop_rename_file', { oldPath, newName });
+        } catch (error) {
+            return { error: `重命名失败 · ${String(error)}` };
+        }
+        try {
             const migratedCategories = migrateFileCategory(state.fileCategories, oldPath, newPath);
             let categoryWarning = '';
             if (migratedCategories !== state.fileCategories) {
@@ -41,16 +46,17 @@ export function createFileActions({
             if (state.folderView.active) await refreshCurrentView();
             if (categoryWarning) setStatus(categoryWarning);
         } catch (error) {
-            console.error('重命名失败:', error);
-            alert(`重命名失败: ${error}`);
+            setStatus(`文件已重命名，更新视图失败 · ${String(error)}`);
         }
+        return { newPath };
     }
 
     async function copyToClipboard(text) {
         try {
             await navigator.clipboard.writeText(text);
+            setStatus('路径已复制');
         } catch (error) {
-            console.error('复制失败:', error);
+            setStatus(`复制路径失败 · ${String(error)}`);
         }
     }
 

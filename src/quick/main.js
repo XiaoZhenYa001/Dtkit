@@ -8,7 +8,8 @@ const initialParams = new URLSearchParams(location.search);
 let pageRuntime = null;
 
 const TOOL_LABELS = Object.freeze({
-    'timestamp-converter': '时间戳转换', 'json-formatter': 'JSON / YAML / XML 转换',
+    'sendinfo': '手机连接',
+    'timestamp-converter': '时间戳转换', 'json-formatter': 'JSON / YAML / XML 转换', 'text-diff': '文本对比',
     'base64-codec': 'Base64 编解码', 'hash-tool': 'MD5 / Hash',
     'qr-generator': '二维码生成', 'color-picker': '颜色提取器',
     'html-preview': 'HTML 预览', 'url-encoder': 'URL 编码',
@@ -21,7 +22,7 @@ const TOOL_LABELS = Object.freeze({
     'context-menu': '右键菜单管理',
     'whiteboard': '白板', 'password-vault': '密码',
     'clipboard-puzzle': '剪贴板拼图',
-    'text-snippets': '文本片段库', 'screenshot-annotator': '截图与标注', 'region-mirror': '区域悬浮', 'sticky-notes': '便签', 'timetable': '课表'
+    'text-snippets': '文本片段库', 'screenshot-annotator': '截图与标注', 'region-mirror': '区域悬浮', 'sticky-notes': '便签', 'memo': '备忘录', 'timetable': '课表'
 });
 const RECENT_KEY = 'dtkit_quick_recent_actions';
 const invoke = (...args) => globalThis.window?.__TAURI__?.core?.invoke?.(...args);

@@ -24,7 +24,7 @@ function template() {
             <section class="resource-card" aria-labelledby="resourceSnapshotTitle">
                 <div class="resource-section-heading"><div><span class="resource-kicker">ONE-SHOT SNAPSHOT</span><h3 id="resourceSnapshotTitle">当前状态</h3></div><span id="resourceCapturedAt">尚未采集</span></div>
                 <div id="resourceMetrics" class="resource-metrics" aria-live="polite"></div>
-                <p class="resource-caption"><i class="ri-information-line"></i> 内存数据仅指 DtKit 原生进程工作集，不包含 WebView2 子进程；请以 Windows 任务管理器中的进程组总量为准。</p>
+                <p class="resource-caption"><i class="ri-information-line"></i> 主程序统计包含其 WebView2 子进程；SendInfo 单独统计。私有提交表示进程申请的专用内存，工作集合计可能重复计算共享页，不能直接视为物理内存总占用。</p>
             </section>
 
             <div class="resource-layout">
@@ -45,7 +45,7 @@ function template() {
                         <div class="resource-policy-grid">
                             <label><span>电池并发任务</span><input id="resourceBatteryWorkers" type="number" min="1" max="16" required><small>1–16，未知电源时也采用此值</small></label>
                             <label><span>接通电源并发任务</span><input id="resourceAcWorkers" type="number" min="1" max="32" required><small>不得低于电池并发数</small></label>
-                            <label><span>缓存上限</span><div class="resource-input-unit"><input id="resourceCacheLimit" type="number" min="10" max="10240" required><span>MB</span></div></label>
+                            <label><span>缓存上限</span><div class="resource-input-unit"><input id="resourceCacheLimit" type="number" min="10" max="10240" required><span>MB</span></div><small>启用自动清理后，启动检查时将超限旧缓存移入恢复区；被占用文件稍后重试。</small></label>
                             <label><span>缓存保留</span><div class="resource-input-unit"><input id="resourceCacheDays" type="number" min="0" max="365" required><span>天</span></div></label>
                             <label><span>日志保留</span><div class="resource-input-unit"><input id="resourceLogDays" type="number" min="0" max="365" required><span>天</span></div></label>
                         </div>
@@ -88,7 +88,8 @@ function renderSnapshot(snapshot) {
     const power = { ac: ['接通电源', '按交流电策略运行'], battery: ['电池供电', '自动限制后台并发'], unknown: ['电源未知', '保守采用电池策略'] }[snapshot.powerSource] || ['未知', '采用低能耗策略'];
     const mode = { standard: '标准', efficient: '节能', deep: '深度休眠' }[snapshot.mode] || snapshot.mode;
     byId('resourceMetrics').replaceChildren(
-        metric('ri-ram-2-line', '原生进程内存', formatBytes(snapshot.nativeWorkingSetBytes), '不含 WebView2 子进程'),
+        memoryMetric('主程序与 WebView2', snapshot.appMemory),
+        memoryMetric('SendInfo 独立组件', snapshot.sendinfoMemory),
         metric('ri-window-line', 'WebView 窗口', String(snapshot.webviewCount), `主窗口 ${snapshot.mainWindowOpen ? '存在' : '已释放'} · 快捷窗 ${snapshot.quickHostOpen ? '存在' : '已释放'}`),
         metric('ri-battery-charge-line', '电源与并发', power[0], `${power[1]} · 上限 ${snapshot.effectiveWorkerLimit}`),
         metric('ri-loader-4-line', '后台任务', String(snapshot.activeJobs), `保留 ${snapshot.recordedJobs} 条任务记录`),
@@ -97,6 +98,14 @@ function renderSnapshot(snapshot) {
     );
     byId('resourceCapturedAt').textContent = `采集于 ${new Date(snapshot.capturedAt).toLocaleTimeString()}`;
     renderStorage(snapshot.storage);
+}
+
+function memoryMetric(label, usage) {
+    if (!usage) return metric('ri-ram-2-line', label, '不可用', '本次未能读取进程信息');
+    if (!usage.processCount) return metric('ri-ram-2-line', label, '未运行', '查看快照不会启动组件');
+    const partial = usage.measuredCount < usage.processCount ? ' · 部分进程未能读取' : '';
+    return metric('ri-ram-2-line', label, usage.measuredCount ? formatBytes(usage.privateBytes) : '不可用',
+        `私有提交 · ${usage.measuredCount}/${usage.processCount} 个进程 · 工作集 ${formatBytes(usage.workingSetBytes)}${partial}`);
 }
 
 function renderStorage(storage) {

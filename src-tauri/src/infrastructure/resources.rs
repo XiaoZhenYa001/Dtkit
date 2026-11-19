@@ -249,6 +249,8 @@ pub(crate) struct ResourceSnapshot {
     power_source: PowerSource,
     effective_worker_limit: usize,
     native_working_set_bytes: Option<u64>,
+    app_memory: Option<super::process_memory::MemoryUsage>,
+    sendinfo_memory: Option<super::process_memory::MemoryUsage>,
     webview_count: usize,
     main_window_open: bool,
     tool_only: bool,
@@ -297,12 +299,20 @@ pub(crate) async fn get_resource_snapshot(app: AppHandle) -> Result<ResourceSnap
     let jobs = app.state::<JobManager>();
     let shortcuts = app.state::<ShortcutRegistry>();
     let job_records = jobs.snapshot()?;
+    let component = super::sendinfo::executable_path(&app).ok();
+    let (app_memory, sendinfo_memory) = tauri::async_runtime::spawn_blocking(move || {
+        super::process_memory::snapshot(component.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(ResourceSnapshot {
         mode: governor.mode(),
         captured_at: chrono::Utc::now().timestamp_millis(),
         power_source: current_power_source(),
         effective_worker_limit: governor.effective_worker_limit(),
         native_working_set_bytes: process_working_set_bytes(),
+        app_memory,
+        sendinfo_memory,
         webview_count: app.webview_windows().len(),
         main_window_open: app.get_webview_window("main").is_some(),
         tool_only: app.state::<super::launch::LaunchRuntime>().is_tool_only(),

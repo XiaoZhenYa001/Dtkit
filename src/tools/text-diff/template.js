@@ -1,0 +1,11 @@
+export function template() {
+    return `<section class="diff-tool">
+      <header class="diff-header"><div><span class="diff-eyebrow">TEXT COMPARE</span><h1>文本对比</h1><p>把两段内容放在一起，逐行发现变化。</p></div><div class="diff-header-actions"><button type="button" id="diffExample">试试示例</button><button type="button" id="diffClear">清空</button></div></header>
+      <div class="diff-controls"><div class="diff-options"><label title="忽略首尾空白，并将连续空白视为一个空格"><input type="checkbox" id="diffIgnoreWhitespace"> 忽略多余空白</label><label><input type="checkbox" id="diffIgnoreCase"> 忽略大小写</label></div><button type="button" id="diffSwap" title="交换左右内容">⇄ <span>交换两侧</span></button></div>
+      <div class="diff-inputs"><section class="diff-input-panel"><div class="diff-panel-head"><strong><span class="diff-dot left"></span>原始文本</strong><span id="diffLeftCount">0 字符</span></div><textarea id="diffLeft" aria-label="原始文本" spellcheck="false" placeholder="在这里输入或粘贴原始文本…"></textarea></section><section class="diff-input-panel"><div class="diff-panel-head"><strong><span class="diff-dot right"></span>修改后的文本</strong><span id="diffRightCount">0 字符</span></div><textarea id="diffRight" aria-label="修改后的文本" spellcheck="false" placeholder="在这里输入或粘贴修改后的文本…"></textarea></section></div>
+      <section class="diff-result"><div class="diff-result-head"><div><span class="diff-eyebrow">COMPARISON</span><h2>对比结果</h2><p id="diffStatus" role="status" aria-live="polite">输入两段文本后自动对比。</p></div><div class="diff-navigation"><span id="diffPosition">—</span><button type="button" id="diffPrev" aria-label="上一处差异" title="上一处差异">↑</button><button type="button" id="diffNext" aria-label="下一处差异" title="下一处差异">↓</button></div></div>
+      <div class="diff-legend"><span><i class="removed"></i>删除</span><span><i class="added"></i>新增</span><span><i class="modified"></i>修改</span><span>深色高亮表示行内变化</span></div>
+      <div class="diff-scroll" id="diffScroll" tabindex="0" aria-label="对比结果"><div class="diff-column-head"><span>原始文本</span><span>修改后的文本</span></div><div id="diffRows" class="diff-rows"></div><div id="diffEmpty" class="diff-empty">输入内容后，变化会显示在这里。</div></div></section>
+      <p class="diff-foot">内容仅在本地处理 · 输入后自动更新 · 支持中文与表情</p>
+    </section>`;
+}

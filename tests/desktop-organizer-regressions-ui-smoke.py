@@ -64,6 +64,28 @@ def expand_category(page,key):
     if header.get_attribute('aria-expanded')!='true':header.click()
 
 
+def move_to_last_category(page):
+    page.set_viewport_size({'width': 360, 'height': 320})
+    page.evaluate('''() => {
+        const key = 'dtkit_desktop_categories_v2';
+        const customCategories = Array.from({length: 50}, (_, i) => ({
+            key: 'custom_' + i, name: '归档项目 ' + i, icon: '📁'
+        }));
+        localStorage.setItem(key, JSON.stringify({version: 2, customCategories, fileCategories: {}}));
+        window.dispatchEvent(new StorageEvent('storage', {key}));
+    }''')
+    page.locator('#searchInput').fill('Notes')
+    page.locator('#searchResultsList .file-item').click(button='right')
+    page.locator('[data-action="move-to-category"]').hover()
+    submenu = page.locator('#categorySubmenu')
+    box = submenu.bounding_box()
+    assert box and box['x'] >= 0 and box['y'] >= 0, box
+    assert box['x'] + box['width'] <= 360 and box['y'] + box['height'] <= 320, box
+    submenu.locator('[data-category="custom_49"]').click()
+    expect(page.locator('#statusText')).to_contain_text('归档项目 49')
+    print('PASS: final move destination is reachable in a narrow window with 50 categories',flush=True)
+
+
 def category_motion(page):
     result=page.evaluate('''() => {
         const item=document.querySelector('[data-category="document"]');
@@ -110,6 +132,7 @@ def main():
             browser=p.chromium.launch(headless=True)
             motion_context,motion_page=open_organizer(browser,base)
             category_motion(motion_page)
+            move_to_last_category(motion_page)
             motion_context.close()
             context,page=open_organizer(browser,base,assigned=True)
             expect(page.locator('#statusText')).to_contain_text('已同步')

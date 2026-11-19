@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CONTEXT_CATEGORIES, categoryCounts, categoryLabel, normalizeExtension, prepareSnapshot, filterItems } from '../src/tools/context-menu/model.js';
+import { CONTEXT_CATEGORIES, categoryCounts, categoryLabel, normalizeExtension, prepareSnapshot, filterItems, applicationDirectory, groupItems } from '../src/tools/context-menu/model.js';
 
 const item = (overrides = {}) => ({
     id: 'editor', name: 'Editor', kind: 'verb', categories: ['files', 'folders'],
@@ -108,4 +108,24 @@ test('managed filter never presents enabled or externally disabled entries as ou
         item({ id: 'recoverable', enabled: false, managed: true })] });
     assert.deepEqual(matchingIds(snapshot.items, { status: 'managed' }), ['recoverable']);
     assert.deepEqual(filterItems(prepareSnapshot({ items: [] }).items), []);
+});
+
+
+test('groups menu entries by inferred application directory without merging unrelated or unknown paths', () => {
+    const items = prepareSnapshot({ items: [
+        item({ id: 'a', name: 'Open', command: '"C:\\Program Files\\Editor\\Editor.exe" "%1"' }),
+        item({ id: 'b', name: 'Compress', command: 'c:\\program files\\editor\\Shell.dll' }),
+        item({ id: 'c', name: 'Other', command: 'C:\\Program Files\\Other\\Shell.dll' }),
+        item({ id: 'd', name: 'Unknown', command: '' }),
+        item({ id: 'e', name: 'Windows', command: 'C:\\Windows\\System32\\shell32.dll' })
+    ] }).items;
+    const groups = groupItems(items);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].name.toLowerCase(), 'editor');
+    assert.deepEqual(groups[0].items.map(entry => entry.id).sort(), ['a', 'b']);
+    assert.deepEqual(groups[1].items.map(entry => entry.id).sort(), ['c', 'd', 'e']);
+    assert.equal(applicationDirectory('%ProgramFiles%\\Editor\\shell.dll').name, 'Editor');
+    assert.equal(applicationDirectory('C:\\Program Files\\Common Files\\Shell\\x.dll'), null);
+    assert.equal(applicationDirectory('rundll32.exe C:\\Apps\\Editor\\shell.dll'), null);
+    assert.equal(applicationDirectory('C:\\Apps\\Editor.exe'), null);
 });

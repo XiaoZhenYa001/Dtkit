@@ -234,6 +234,15 @@ def launcher_page(main, context):
     return page
 
 
+def wait_for_painted_launcher(page):
+    # A cold WebView can report its bounds before it paints or receives input.
+    # Exercise the entrance as soon as it is on screen, even mid-animation.
+    page.wait_for_function("""() => {
+        const launcher = document.getElementById('launcher');
+        return !launcher.inert && Number(getComputedStyle(launcher).opacity) > 0;
+    }""")
+
+
 def show(main, page, windows, process):
     previous = page.evaluate('window.__nativeLauncherSession')
     invoke(main, 'desktop_space_show')
@@ -241,6 +250,7 @@ def show(main, page, windows, process):
     expect(page.locator('#launcher')).to_have_attribute('aria-hidden', 'false')
     expect(page.locator('#launcher')).to_be_visible()
     native.wait_until(lambda: windows.visible(process))
+    wait_for_painted_launcher(page)
     return page.evaluate('window.__nativeLauncherSession')
 
 
@@ -437,6 +447,9 @@ class RunState:
             assert any(os.path.samefile(item['path'], expected_path) for item in saved['pinned']), saved
             page.keyboard.press('Escape')  # Return from folder to root.
             expect(page.locator('.launcher-breadcrumb')).to_be_hidden()
+            expect(page.locator('#spaceSearch')).to_have_value(fixtures.name)
+            expect(card(page, fixtures.name).locator('.launcher-file')).to_be_focused()
+            page.locator('#spaceSearch').fill('')
             expect(card(page, 'notes.txt', '#pinnedGrid')).to_be_visible()
             page.keyboard.press('Escape')  # Then hide the launcher.
             native.wait_until(lambda: not windows.visible(process))
@@ -559,6 +572,7 @@ class RunState:
         main.locator('#openDesktopSpace').click()
         native.wait_until(lambda: windows.visible(process))
         expect(page.locator('#launcher')).to_have_attribute('aria-hidden', 'false')
+        wait_for_painted_launcher(page)
         page.keyboard.press('Escape')
         native.wait_until(lambda: not windows.visible(process))
 
@@ -579,6 +593,7 @@ class RunState:
         mode = invoke(main, 'get_desktop_organizer_mode')
         assert mode['enabled'] and mode['presentation'] == 'space' and mode['desktopSpaceVisible'], mode
         expect(main.locator('.desktop-presentation-error[role="alert"]')).to_be_hidden()
+        wait_for_painted_launcher(reopened)
         reopened.keyboard.press('Escape')
         native.wait_until(lambda: not windows.visible(process))
         invoke(main, 'set_desktop_organizer_mode', enabled=False, presentation='classic')

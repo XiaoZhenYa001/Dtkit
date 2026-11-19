@@ -214,6 +214,7 @@ impl CleanupManager {
             &layout,
             resource_policy.cache_retention_days,
             resource_policy.log_retention_days,
+            resource_policy.cache_limit_bytes,
         )?;
 
         let previous = self.policy();
@@ -294,6 +295,7 @@ fn run_aged_cleanup(
     layout: &super::storage::StorageLayout,
     cache_days: u32,
     log_days: u32,
+    cache_limit: u64,
 ) -> Result<CleanupResult, String> {
     let batch_id = new_batch_id();
     let batch_root = layout.recovery.join(&batch_id);
@@ -311,6 +313,9 @@ fn run_aged_cleanup(
         files_processed = files_processed.saturating_add(stats.0);
         bytes_processed = bytes_processed.saturating_add(stats.1);
     }
+    let excess = move_excess_cache(&layout.cache, &batch_root.join("cache"), cache_limit)?;
+    files_processed = files_processed.saturating_add(excess.0);
+    bytes_processed = bytes_processed.saturating_add(excess.1);
     if files_processed == 0 {
         let _ = fs::remove_dir_all(&batch_root);
     }
@@ -320,6 +325,53 @@ fn run_aged_cleanup(
         bytes_processed,
         recovery_batch_id: (files_processed > 0).then_some(batch_id),
     })
+}
+
+// Evict oldest managed cache files to the existing recovery area, never user documents or links.
+fn move_excess_cache(source: &Path, destination: &Path, limit: u64) -> Result<(u64, u64), String> {
+    let mut files = Vec::new();
+    let mut pending = vec![source.to_path_buf()];
+    let mut total = 0u64;
+    while let Some(directory) = pending.pop() {
+        for entry in read_entries(&directory)? {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if is_link_like(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                pending.push(path);
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+                files.push((
+                    meta.modified().unwrap_or(SystemTime::now()),
+                    path,
+                    meta.len(),
+                ));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut moved = (0u64, 0u64);
+    for (_, path, size) in files {
+        if total <= limit {
+            break;
+        }
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if is_link_like(&meta) || !meta.is_file() {
+            continue;
+        }
+        let target = destination.join(path.strip_prefix(source).map_err(|e| e.to_string())?);
+        fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
+        // Busy cache files stay in place; a later cleanup can retry them.
+        if fs::rename(&path, unique_destination(&target)).is_err() {
+            continue;
+        }
+        total = total.saturating_sub(size);
+        moved.0 += 1;
+        moved.1 += size;
+    }
+    Ok(moved)
 }
 
 fn move_directory_contents(source: &Path, destination: &Path) -> Result<(u64, u64), String> {
@@ -694,6 +746,29 @@ mod tests {
         layout
     }
 
+    #[test]
+    fn cache_capacity_removes_oldest_and_remains_restorable() {
+        let layout = test_layout("capacity");
+        let a = layout.cache.join("old.bin");
+        let b = layout.cache.join("new.bin");
+        fs::write(&a, [1u8; 12]).unwrap();
+        fs::write(&b, [2u8; 7]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        fs::write(layout.logs.join("keep.log"), b"keep").unwrap();
+        let result = run_aged_cleanup(&layout, 365, 365, 10).unwrap();
+        assert!(!a.exists());
+        assert!(b.exists());
+        assert!(layout.logs.join("keep.log").exists());
+        assert_eq!(result.bytes_processed, 12);
+        restore_batch(&layout, result.recovery_batch_id.as_deref().unwrap()).unwrap();
+        assert!(a.exists());
+        fs::remove_dir_all(layout.root).unwrap();
+    }
     #[test]
     fn safe_cleanup_moves_files_to_a_restorable_batch() {
         let layout = test_layout("safe");

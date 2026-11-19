@@ -74,7 +74,8 @@ export class AlarmAudioManager {
         this.previewAudio = audio;
         this.previewBlobUrl = convertedPath.startsWith('blob:') ? convertedPath : null;
         audio.src = convertedPath;
-        audio.volume = 0.5;
+        // Match the regular and native background alarm volume.
+        audio.volume = 0.7;
         try {
             await audio.play();
         } catch (error) {

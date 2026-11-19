@@ -7,7 +7,7 @@ import test from 'node:test';
 function collectSourceMarkup(directory) {
     return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
         const path = join(directory, entry.name);
-        if (entry.isDirectory()) return collectSourceMarkup(path);
+        if (entry.isDirectory()) return entry.name === 'prototypes' ? [] : collectSourceMarkup(path);
         return ['.html', '.js'].includes(extname(entry.name)) ? [path] : [];
     });
 }

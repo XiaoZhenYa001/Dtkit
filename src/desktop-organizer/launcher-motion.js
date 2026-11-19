@@ -66,10 +66,15 @@ export function createLauncherMotion({ root, panel, material, inner, lists, redu
     function layout(update, { instant = false } = {}) {
         if (instant || reduced()) { settleCards(); update(); return; }
         const poses = new Map(), layer = lists.querySelector('.launcher-exits');
-        for (const node of lists.querySelectorAll('.launcher-card[data-id]')) poses.set(node.dataset.id, { rect: node.getBoundingClientRect(), opacity: Number(getComputedStyle(node).opacity) });
-        for (const [id, node] of ghosts) if (!poses.has(id)) poses.set(id, { rect: node.getBoundingClientRect(), opacity: Number(getComputedStyle(node).opacity) });
         const oldNodes = [...lists.querySelectorAll('.launcher-card[data-id]')];
-        for (const node of oldNodes) { cancel(node); node.style.transform = 'none'; node.style.opacity = '1'; }
+        const viewport = lists.getBoundingClientRect();
+        const nearViewport = rect => rect.bottom >= viewport.top - 50 && rect.top <= viewport.bottom + 50;
+        for (const node of oldNodes) {
+            const rect = node.getBoundingClientRect();
+            if (nearViewport(rect)) poses.set(node.dataset.id, { rect, opacity: Number(getComputedStyle(node).opacity) });
+        }
+        for (const [id, node] of ghosts) if (!poses.has(id)) poses.set(id, { rect: node.getBoundingClientRect(), opacity: Number(getComputedStyle(node).opacity) });
+        for (const node of oldNodes) cancel(node);
         update();
         const current = [...lists.querySelectorAll('.launcher-card[data-id]')], ids = new Set(current.map(node => node.dataset.id));
         for (const id of ids) {
@@ -77,22 +82,24 @@ export function createLauncherMotion({ root, panel, material, inner, lists, redu
             if (ghost) { cancel(ghost); ghost.remove(); ghosts.delete(id); }
         }
         const base = lists.getBoundingClientRect();
-        if (!instant && !reduced()) for (const node of oldNodes) if (!ids.has(node.dataset.id)) {
+        // Measure destinations together before inserting any exit artwork.
+        const destinations = current.map(node => node.getBoundingClientRect());
+        for (const node of oldNodes) if (poses.has(node.dataset.id) && !ids.has(node.dataset.id)) {
             const pose = poses.get(node.dataset.id), clone = node.cloneNode(true), id = node.dataset.id;
             clone.removeAttribute('data-id'); clone.inert = true;
             Object.assign(clone.style, { position: 'absolute', left: `${pose.rect.x - base.x + lists.scrollLeft}px`, top: `${pose.rect.y - base.y + lists.scrollTop}px`, width: `${pose.rect.width}px`, height: `${pose.rect.height}px`, transform: 'none', opacity: String(pose.opacity) });
             layer.append(clone); ghosts.set(id, clone);
             animate(clone, [{ opacity: pose.opacity, transform: 'none' }, { opacity: 0, transform: 'translateY(-7px) scale(.93)' }], { duration: 150, easing: 'cubic-bezier(.2,.7,.2,1)' }, () => { clone.remove(); if (ghosts.get(id) === clone) ghosts.delete(id); });
         }
-        if (!instant && !reduced()) current.forEach((node, index) => {
-            const to = node.getBoundingClientRect(), from = poses.get(node.dataset.id);
-            if (to.bottom < base.top - 50 || to.top > base.bottom + 50) return;
+        current.forEach((node, index) => {
+            const to = destinations[index], from = poses.get(node.dataset.id);
+            if (!nearViewport(to) || !to.width || !to.height) return;
             const dx = from ? from.rect.x + from.rect.width / 2 - to.x - to.width / 2 : 0;
             const dy = from ? from.rect.y + from.rect.height / 2 - to.y - to.height / 2 : 12;
             const sx = from ? from.rect.width / to.width : .95, sy = from ? from.rect.height / to.height : .95;
             const opacity = from?.opacity ?? 0;
             if (Math.abs(dx) < .3 && Math.abs(dy) < .3 && Math.abs(sx - 1) < .003 && opacity > .99) return;
-            animate(node, springFrames((s, t) => ({ transform: `translate(${dx * (1 - s)}px,${dy * (1 - s)}px) scale(${sx + (1 - sx) * s},${sy + (1 - sy) * s})`, opacity: clamp(opacity + (1 - opacity) * Math.min(1, t * 4)) })), { duration: 390, delay: from ? 0 : Math.min(index * 12, 60) });
+            animate(node, springFrames((s, t) => ({ transform: `translate(${dx * (1 - s)}px,${dy * (1 - s)}px) scale(${sx + (1 - sx) * s},${sy + (1 - sy) * s})`, opacity: clamp(opacity + (1 - opacity) * Math.min(1, t * 4)) })), { duration: 260, delay: from ? 0 : Math.min(index * 8, 32) });
         });
     }
     function indicator(nav, button, instant = false) {
@@ -103,7 +110,11 @@ export function createLauncherMotion({ root, panel, material, inner, lists, redu
         const x = to.x - base.x, y = to.y - base.y, fromX = old.width ? old.x - base.x : x, fromY = old.height ? old.y - base.y : y;
         cancel(indicator);
         Object.assign(indicator.style, { width: `${to.width}px`, height: `${to.height}px`, transform: `translate(${x}px,${y}px)` });
-        if (!instant) animate(indicator, springFrames(s => ({ width: `${(old.width || to.width) + (to.width - (old.width || to.width)) * s}px`, transform: `translate(${fromX + (x - fromX) * s}px,${fromY + (y - fromY) * s}px)` })), { duration: 360 });
+        if (instant || !old.width || Math.abs(old.x - to.x) < .5 && Math.abs(old.width - to.width) < .5 && Math.abs(old.y - to.y) < .5) return;
+        animate(indicator, [
+            { transform: `translate(${fromX}px,${fromY}px) scaleX(${old.width / to.width})` },
+            { transform: `translate(${x}px,${y}px) scaleX(1)` }
+        ], { duration: 200, easing: 'cubic-bezier(.23,1,.32,1)' });
     }
     function settleCards() {
         for (const element of [...motions.keys()]) cancel(element);

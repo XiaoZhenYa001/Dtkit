@@ -2,6 +2,8 @@ use super::storage::StorageManager;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use uuid::Uuid;
@@ -73,16 +75,28 @@ fn load(storage: &StorageManager, manager: &SnippetManager) -> Result<Vec<Snippe
             }
         }
     }
-    let items = if path.is_file() {
-        serde_json::from_slice(&fs::read(&path).map_err(|e| format!("读取文本片段失败: {e}"))?)
-            .map_err(|e| format!("文本片段数据损坏: {e}"))?
-    } else {
-        Vec::new()
-    };
+    let items = read_items(&path)?;
     if let Ok(mut cache) = manager.cache.write() {
         *cache = Some((path, items.clone()));
     }
     Ok(items)
+}
+
+// A committed backup must remain readable if the process exits between the two renames.
+fn read_items(path: &Path) -> Result<Vec<Snippet>, String> {
+    let backup = path.with_extension("json.bak");
+    let source = if path.is_file() {
+        path
+    } else if backup.is_file() {
+        &backup
+    } else {
+        if path.with_extension("json.tmp").exists() {
+            return Err("文本片段上次保存中断，请保留临时文件并恢复备份".into());
+        }
+        return Ok(Vec::new());
+    };
+    serde_json::from_slice(&fs::read(source).map_err(|e| format!("读取文本片段失败: {e}"))?)
+        .map_err(|e| format!("文本片段数据损坏，已保留原文件: {e}"))
 }
 
 fn save(
@@ -95,7 +109,12 @@ fn save(
         serde_json::to_vec_pretty(items).map_err(|error| format!("序列化文本片段失败: {error}"))?;
     let temporary = path.with_extension("json.tmp");
     let backup = path.with_extension("json.bak");
-    fs::write(&temporary, bytes).map_err(|error| format!("写入文本片段失败: {error}"))?;
+    let mut file = fs::File::create(&temporary)
+        .map_err(|error| format!("创建文本片段临时文件失败: {error}"))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("写入文本片段失败: {error}"))?;
+    drop(file);
     if path.is_file() {
         let _ = fs::remove_file(&backup);
         fs::rename(&path, &backup).map_err(|error| format!("备份文本片段失败: {error}"))?;
@@ -226,6 +245,23 @@ pub(crate) fn delete_snippet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_commit_reads_backup_and_rejects_corrupt_backup() {
+        let root = std::env::temp_dir().join(format!("dtkit-snippet-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("snippets.json");
+        fs::write(
+            &path,
+            br#"[{"id":"kept","title":"kept","content":"body","createdAt":1,"updatedAt":1}]"#,
+        )
+        .unwrap();
+        fs::write(path.with_extension("json.tmp"), b"incomplete").unwrap();
+        fs::rename(&path, path.with_extension("json.bak")).unwrap();
+        assert_eq!(read_items(&path).unwrap()[0].id, "kept");
+        fs::write(path.with_extension("json.bak"), b"invalid").unwrap();
+        assert!(read_items(&path).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn snippet_validation_bounds_content_and_tags() {
         let mut draft = SnippetDraft {
