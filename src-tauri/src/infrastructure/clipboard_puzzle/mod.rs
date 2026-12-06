@@ -2,7 +2,7 @@ mod clipboard;
 mod images;
 mod repository;
 
-pub(crate) use clipboard::write_png as write_png_to_clipboard;
+pub(crate) use clipboard::write_png_with_rgba as write_png_rgba_to_clipboard;
 
 use base64::Engine;
 use repository::{Operation, Repository, Task};

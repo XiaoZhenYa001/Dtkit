@@ -75,11 +75,27 @@ def valid_v2_keeps_existing_state(browser, url):
         result = saved(page)
         assert {file['name'] for file in result['pinned']} == {'Alpha.txt', 'Bravo.txt'}
         assert result['orders']['root'] == ORDER
+        undo = page.locator('#undoSpaceEdit')
+        page.evaluate('window.__failPreferenceWrite = true')
+        undo.click()
+        expect(page.locator('#spaceStatus')).to_contain_text('无法保存')
+        expect(undo).to_be_visible()
+        assert saved(page) == result
+        page.evaluate('window.__failPreferenceWrite = false')
+        undo.click()
+        assert saved(page) == CURRENT
+        pin(page, 'Alpha.txt')
+        # Another window can write before its storage event is delivered.
+        external = {**result, 'orders': {**result['orders'], 'root': list(reversed(ORDER))}}
+        page.evaluate('([key,prefs]) => localStorage.setItem(key, JSON.stringify(prefs))', [KEY, external])
+        undo.click()
+        expect(undo).to_be_hidden()
+        assert saved(page) == external
         page.reload(wait_until='networkidle')
         helpers.open_panel(page)
         for name in ('Alpha.txt', 'Bravo.txt'):
             expect(helpers.card(page, name, '#pinnedGrid')).to_be_visible()
-        assert saved(page)['orders']['root'] == ORDER
+        assert saved(page)['orders']['root'] == external['orders']['root']
     finally:
         context.close()
 

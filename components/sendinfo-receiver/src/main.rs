@@ -106,10 +106,14 @@ fn control_path(options: &Options) -> PathBuf {
 }
 fn main() {
     if let Err(error) = run() {
-        eprintln!("SendInfo: {error:#}");
+        let reason = format!("{error:#}");
+        eprintln!("SendInfo: {reason}");
         if let Ok(options) = Options::parse() {
             let _ = std::fs::create_dir_all(&options.data);
-            let _ = std::fs::write(options.data.join("last-error.txt"), format!("{error:#}"));
+            let _ = std::fs::write(options.data.join("last-error.txt"), &reason);
+        }
+        if std::env::args_os().len() == 1 {
+            desktop::notice(&format!("无法启动手机连接：{reason}"));
         }
         std::process::exit(1);
     }
@@ -157,14 +161,20 @@ fn run() -> Result<()> {
     Ok(())
 }
 fn launch(options: Options) -> Result<()> {
+    let error_path = options.data.join("last-error.txt");
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(options.data.join("instance.lock"))?;
+    let mut starter = None;
     if lock.try_lock_exclusive().is_ok() {
         let _ = std::fs::remove_file(control_path(&options));
+        let fresh_diagnostics = match std::fs::remove_file(&error_path) {
+            Ok(()) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
         FileExt::unlock(&lock)?;
         let mut command = std::process::Command::new(std::env::current_exe()?);
         command
@@ -183,11 +193,12 @@ fn launch(options: Options) -> Result<()> {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000 | 0x00000200);
         }
-        command
+        let worker = command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()?;
+        starter = Some((worker, fresh_diagnostics));
     }
     for _ in 0..100 {
         if let Ok(bytes) = std::fs::read(control_path(&options)) {
@@ -208,6 +219,16 @@ fn launch(options: Options) -> Result<()> {
                     }
                     return Ok(());
                 }
+            }
+        }
+        if let Some((worker, fresh_diagnostics)) = starter.as_mut() {
+            if let Some(status) = worker.try_wait()?.filter(|status| !status.success()) {
+                if *fresh_diagnostics {
+                    if let Ok(reason) = std::fs::read_to_string(&error_path) {
+                        bail!("{reason}");
+                    }
+                }
+                bail!("接收服务启动失败（{status}）");
             }
         }
         std::thread::sleep(Duration::from_millis(100));

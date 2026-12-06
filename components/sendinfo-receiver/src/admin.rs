@@ -1,5 +1,5 @@
 use crate::{
-    api::{fail, new_invite, Error, Pairing, Result, Shared},
+    api::{fail, new_invite, revoke_peer, Error, Pairing, Result, Shared},
     platform::{autostart, hash, now, protect, token},
     store::Message,
 };
@@ -106,14 +106,23 @@ async fn authorize(
 async fn status(State(app): State<Shared>) -> Result<Json<Value>> {
     let pairing = app.pairing.lock().unwrap();
     let store = app.store.lock().unwrap();
-    let pending=pairing.pending.as_ref().filter(|p| p.deadline>now() && !p.rejected && p.access.is_none())
+    let observed_at = now();
+    let pending=pairing.pending.as_ref().filter(|p| p.deadline>observed_at && !p.rejected && p.access.is_none())
         .map(|p|json!({"requestId":p.request.request_id,"name":p.request.name,"deviceId":p.request.device_id}));
     let mut stmt = store
         .db
         .prepare("SELECT p.id,p.name,COALESCE(a.seen,0),COALESCE(a.error,''),COALESCE(a.inbox,0) FROM peers p LEFT JOIN peer_activity a ON a.id=p.id WHERE p.enabled=1 ORDER BY p.name,p.id")?;
     let peers = stmt
         .query_map([], |r| {
-            Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"lastSeen":r.get::<_,i64>(2)?,"error":r.get::<_,String>(3)?,"inbox":r.get::<_,bool>(4)?}))
+            let last_seen: i64 = r.get(2)?;
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "lastSeen": last_seen,
+                "online": last_seen > 0 && observed_at.saturating_sub(last_seen) < 45_000,
+                "error": r.get::<_, String>(3)?,
+                "inbox": r.get::<_, bool>(4)?,
+            }))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut stmt = store.db.prepare(
@@ -176,6 +185,9 @@ async fn invite(State(app): State<Shared>, Json(req): Json<Value>) -> Result<Jso
     ))
 }
 async fn approve(State(app): State<Shared>, Json(req): Json<Value>) -> Result<Json<Value>> {
+    let accept = req["accept"]
+        .as_bool()
+        .ok_or_else(|| fail("配对决定无效"))?;
     let mut pairing = app.pairing.lock().unwrap();
     let pending = pairing
         .pending
@@ -184,7 +196,13 @@ async fn approve(State(app): State<Shared>, Json(req): Json<Value>) -> Result<Js
     if pending.deadline < now() || req["requestId"] != pending.request.request_id {
         return Err(fail("配对已过期或变更"));
     }
-    if req["accept"] != true {
+    if !accept {
+        if pending.access.is_some() {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "配对已同意，如需取消请解除配对".into(),
+            ));
+        }
         pending.rejected = true;
         return Ok(Json(json!({"ok":true})));
     }
@@ -220,19 +238,7 @@ async fn approve(State(app): State<Shared>, Json(req): Json<Value>) -> Result<Js
 async fn revoke(State(app): State<Shared>, Json(req): Json<Value>) -> Result<Json<Value>> {
     let mut pairing = app.pairing.lock().unwrap();
     let id = req["deviceId"].as_str().ok_or_else(|| fail("设备无效"))?;
-    app.store
-        .lock()
-        .unwrap()
-        .db
-        .execute("DELETE FROM peers WHERE id=?1", [id])?;
-    if pairing
-        .pending
-        .as_ref()
-        .is_some_and(|p| p.request.device_id == id)
-    {
-        pairing.pending = None;
-        pairing.invite = None;
-    }
+    revoke_peer(&mut app.store.lock().unwrap(), &mut pairing, id)?;
     Ok(Json(json!({"ok":true})))
 }
 async fn startup(State(app): State<Shared>, Json(req): Json<Value>) -> Result<Json<Value>> {

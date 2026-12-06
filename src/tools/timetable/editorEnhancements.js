@@ -21,6 +21,9 @@ export function weekPreset(expression, totalWeeks, parity = 'all') {
     if (sameWeeks(selected, all)) return 'all';
     if (sameWeeks(selected, all.filter(week => week % 2 === 1))) return 'odd';
     if (sameWeeks(selected, all.filter(week => week % 2 === 0))) return 'even';
+    const half = Math.max(1, Math.ceil(totalWeeks / 2));
+    if (sameWeeks(selected, all.filter(week => week <= half))) return 'first-half';
+    if (sameWeeks(selected, all.filter(week => week > half))) return 'second-half';
     return 'custom';
 }
 
@@ -66,7 +69,14 @@ export function attachEditorEnhancements(container, stateOrGetter, { signal } = 
         description.textContent = result.errors.length ? `第 ${result.errors[0].index + 1} 条安排：${result.errors[0].message}` : result.collisions.length ? collisionMessage(result.collisions[0]) : result.summaries[0] || '选择时间和上课周次';
         detail.textContent = result.errors.length ? '修改后会即时更新预览' : `${inputs.length} 条安排 · 全学期 ${result.meetings} 次上课 · ${result.periods} 节${result.collisions.length ? ` · ${result.collisions.length} 处冲突，请调整时间或周次` : ' · 时间无冲突'}`;
         preview.style.setProperty('--preview-color', COLORS.includes(color) ? COLOR_HEX[color] : /^#[a-f\d]{6}$/i.test(color) ? color : COLOR_HEX.blue);
-        rows.forEach((row, index) => { const summary = row.querySelector('.tt-arrangement-summary'); if (summary) summary.textContent = result.summaries[index + 1] || ''; });
+        const conflictIndices = new Set(result.collisions.map(item => item.index));
+        const primaryGrid = form.querySelector('.tt-form-grid');
+        if (primaryGrid) primaryGrid.dataset.conflict = String(conflictIndices.has(0));
+        rows.forEach((row, index) => {
+            row.dataset.conflict = String(conflictIndices.has(index + 1));
+            const summary = row.querySelector('.tt-arrangement-summary');
+            if (summary) summary.textContent = result.summaries[index + 1] || '';
+        });
     }
     function queueRefresh() {
         if (disposed || queued) return;
@@ -75,6 +85,22 @@ export function attachEditorEnhancements(container, stateOrGetter, { signal } = 
     container.addEventListener('input', queueRefresh, options);
     container.addEventListener('change', queueRefresh, options);
     container.addEventListener('click', event => {
+        const spanButton = event.target.closest('[data-tt-span]');
+        if (spanButton) {
+            const form = spanButton.closest('#ttCourseForm'), state = getState();
+            if (!form || !state) return;
+            event.preventDefault();
+            const fields = scheduleFields(form, spanButton.closest('.tt-extra-arrangement'));
+            const start = Math.max(1, Number(fields.start?.value) || 1);
+            const maxPeriods = state.semester.periods.length;
+            const span = Math.max(1, Number(spanButton.dataset.ttSpan) || 1);
+            if (fields.end) {
+                fields.end.value = String(Math.min(maxPeriods, start + span - 1));
+                fields.end.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            queueRefresh();
+            return;
+        }
         const button = event.target.closest('[data-week], [data-week-preset]');
         const form = button?.closest('#ttCourseForm'), state = getState();
         if (!form || !state || button.disabled) return;
@@ -83,7 +109,14 @@ export function attachEditorEnhancements(container, stateOrGetter, { signal } = 
         const preset = button.dataset.weekPreset;
         if (button.dataset.week) button.closest('[data-week-picker]').dataset.focusWeek = button.dataset.week;
         if (preset === 'custom') { fields.weeks.focus(); fields.weeks.select(); return; }
-        if (preset) { fields.weeks.value = `1-${state.semester.totalWeeks}`; fields.parity.value = preset; }
+        if (preset === 'first-half') {
+            fields.weeks.value = `1-${Math.max(1, Math.ceil(state.semester.totalWeeks / 2))}`;
+            fields.parity.value = 'all';
+        } else if (preset === 'second-half') {
+            const half = Math.max(1, Math.ceil(state.semester.totalWeeks / 2));
+            fields.weeks.value = `${Math.min(state.semester.totalWeeks, half + 1)}-${state.semester.totalWeeks}`;
+            fields.parity.value = 'all';
+        } else if (preset) { fields.weeks.value = `1-${state.semester.totalWeeks}`; fields.parity.value = preset; }
         else { fields.weeks.value = toggleWeekSelection(fields.weeks.value, state.semester.totalWeeks, fields.parity.value, Number(button.dataset.week)); fields.parity.value = 'all'; }
         fields.weeks.dispatchEvent(new Event('input', { bubbles: true }));
         queueRefresh();

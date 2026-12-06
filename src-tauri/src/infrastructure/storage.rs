@@ -417,7 +417,7 @@ fn file_sha256(path: &Path) -> Result<[u8; 32], String> {
     let mut file = fs::File::open(path)
         .map_err(|error| format!("打开迁移校验文件失败（{}）: {error}", path.display()))?;
     let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; 256 * 1024];
     loop {
         let read = file
             .read(&mut buffer)
@@ -441,29 +441,11 @@ fn verify_copied_file(source: &Path, destination: &Path) -> Result<(), String> {
 }
 
 fn write_root_pointer(path: &Path, root: &Path) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| "根目录配置缺少父目录".to_string())?;
-    fs::create_dir_all(parent).map_err(|error| format!("创建启动配置目录失败: {error}"))?;
-    let temporary = parent.join(format!(".{ROOT_POINTER_FILE}.{}.tmp", uuid::Uuid::new_v4()));
     let payload = serde_json::to_vec_pretty(&RootPointer {
         root: root.to_path_buf(),
     })
     .map_err(|error| format!("序列化根目录配置失败: {error}"))?;
-    fs::write(&temporary, payload).map_err(|error| format!("写入根目录配置失败: {error}"))?;
-    let backup = parent.join(format!(".{ROOT_POINTER_FILE}.backup"));
-    if path.exists() {
-        let _ = fs::remove_file(&backup);
-        fs::rename(path, &backup).map_err(|error| format!("备份旧根目录配置失败: {error}"))?;
-    }
-    if let Err(error) = fs::rename(&temporary, path) {
-        if backup.exists() {
-            let _ = fs::rename(&backup, path);
-        }
-        return Err(format!("提交根目录配置失败: {error}"));
-    }
-    let _ = fs::remove_file(backup);
-    Ok(())
+    super::fs_atomic::atomic_write_synced(path, &payload, "根目录配置")
 }
 
 fn migrate_layout(
@@ -567,10 +549,10 @@ pub(crate) fn get_storage_layout(
 }
 
 #[tauri::command]
-pub(crate) fn get_storage_usage(
-    manager: tauri::State<'_, StorageManager>,
-) -> Result<StorageUsage, String> {
-    manager.usage()
+pub(crate) async fn get_storage_usage(app: AppHandle) -> Result<StorageUsage, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<StorageManager>().usage())
+        .await
+        .map_err(|error| format!("统计存储占用任务异常结束: {error}"))?
 }
 
 #[tauri::command]

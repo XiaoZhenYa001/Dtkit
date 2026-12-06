@@ -658,24 +658,27 @@ fn is_link_like(metadata: &fs::Metadata) -> bool {
 }
 
 #[tauri::command]
-pub(crate) fn get_cleanup_status(
-    app: AppHandle,
-    manager: tauri::State<'_, CleanupManager>,
-) -> Result<CleanupStatus, String> {
-    manager.status(&app)
+pub(crate) async fn get_cleanup_status(app: AppHandle) -> Result<CleanupStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<CleanupManager>().status(&app))
+        .await
+        .map_err(|error| format!("读取清理状态任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn set_automatic_cleanup_enabled(
+pub(crate) async fn set_automatic_cleanup_enabled(
     app: AppHandle,
-    manager: tauri::State<'_, CleanupManager>,
     enabled: bool,
 ) -> Result<CleanupPolicy, String> {
-    manager.set_automatic_enabled(&app, enabled)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<CleanupManager>()
+            .set_automatic_enabled(&app, enabled)
+    })
+    .await
+    .map_err(|error| format!("保存自动清理设置任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn set_cleanup_retention_days(
+pub(crate) async fn set_cleanup_retention_days(
     app: AppHandle,
     cache_days: u32,
     log_days: u32,
@@ -683,11 +686,15 @@ pub(crate) fn set_cleanup_retention_days(
     if !(1..=365).contains(&cache_days) || !(1..=365).contains(&log_days) {
         return Err("缓存和日志保留天数必须在 1 到 365 天之间".to_string());
     }
-    let governor = app.state::<ResourceGovernor>();
-    let mut policy = governor.policy();
-    policy.cache_retention_days = cache_days;
-    policy.log_retention_days = log_days;
-    governor.replace_policy(&app, policy)
+    tauri::async_runtime::spawn_blocking(move || {
+        let governor = app.state::<ResourceGovernor>();
+        let mut policy = governor.policy();
+        policy.cache_retention_days = cache_days;
+        policy.log_retention_days = log_days;
+        governor.replace_policy(&app, policy)
+    })
+    .await
+    .map_err(|error| format!("保存清理期限任务异常结束: {error}"))?
 }
 
 #[tauri::command]

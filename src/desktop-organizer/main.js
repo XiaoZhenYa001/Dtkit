@@ -757,6 +757,11 @@ function hideContextMenu() {
     if (getComputedStyle(elements.contextMenu).display === 'none') return;
     clearTimeout(contextMenuCloseTimer);
     elements.contextMenu.querySelector('.has-submenu')?.classList.remove('is-open');
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        elements.contextMenu.style.display = 'none';
+        elements.contextMenu.classList.remove('closing');
+        return;
+    }
     elements.contextMenu.classList.add('closing');
     contextMenuCloseTimer = setTimeout(() => {
         elements.contextMenu.style.display = 'none';
@@ -778,6 +783,11 @@ function showBlankContextMenu(e) {
 function hideBlankContextMenu() {
     if (!elements.blankContextMenu || getComputedStyle(elements.blankContextMenu).display === 'none') return;
     clearTimeout(blankContextMenuCloseTimer);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        elements.blankContextMenu.style.display = 'none';
+        elements.blankContextMenu.classList.remove('closing');
+        return;
+    }
     elements.blankContextMenu.classList.add('closing');
     blankContextMenuCloseTimer = setTimeout(() => {
         elements.blankContextMenu.style.display = 'none';

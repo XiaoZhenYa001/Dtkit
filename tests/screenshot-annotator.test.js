@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     History, LIMITS, normalizeRect, constrainPoint, objectBounds, hitTestObject,
-    translateObject, resizeObject, selectionHandles, hitTestHandle, nextStepNumber, sanitizeDocument,
+    translateObject, resizeObject, selectionHandles, hitTestHandle, nextStepNumber,
+    sanitizeDocument, sanitizeWatermark,
 } from '../src/tools/screenshot-annotator/core.js';
-import { drawObject, renderDocument } from '../src/tools/screenshot-annotator/renderer.js';
+import { drawObject, drawWatermark, renderDocument, getFramePadding } from '../src/tools/screenshot-annotator/renderer.js';
+import { transformDocumentGeometry } from '../src/tools/screenshot-annotator/io.js';
 
 const rect = (overrides = {}) => ({ id: 'r', type: 'rect', x: 10, y: 20, width: 80, height: 60, size: 2, color: '#ff453a', ...overrides });
 const document = (objects = [], overrides = {}) => ({ objects, crop: { x: 0, y: 0, width: 400, height: 300 }, cornerRadius: 0, ...overrides });
@@ -198,7 +200,7 @@ function mockCanvas() {
         restore() { Object.assign(this, states.pop()); operations.push(['restore']); },
         fillRect(...args) { operations.push(['fillRect', ...args, { alpha: this.globalAlpha, color: this.fillStyle }]); },
     };
-    for (const name of ['clearRect', 'beginPath', 'roundRect', 'arcTo', 'closePath', 'moveTo', 'lineTo', 'arc', 'ellipse', 'quadraticCurveTo', 'stroke', 'strokeRect', 'fill', 'fillText', 'clip', 'scale', 'translate', 'drawImage', 'setLineDash']) context[name] = (...args) => operations.push([name, ...args]);
+    for (const name of ['clearRect', 'beginPath', 'rect', 'roundRect', 'arcTo', 'closePath', 'moveTo', 'lineTo', 'arc', 'ellipse', 'quadraticCurveTo', 'stroke', 'strokeRect', 'strokeText', 'fill', 'fillText', 'clip', 'scale', 'translate', 'drawImage', 'setLineDash']) context[name] = (...args) => operations.push([name, ...args]);
     const canvas = { width: 1, height: 1, getContext: () => context, ownerDocument: { createElement: () => mockCanvas() } };
     context.canvas = canvas;
     return canvas;
@@ -235,4 +237,72 @@ test('single-point pen marks produce visible dots and multipoint ink uses smooth
     assert.ok(context.operations.some(op => op[0] === 'arc' && op[3] === 3));
     drawObject(context, { type: 'pen', size: 6, points: [{ x: 0, y: 0 }, { x: 20, y: 40 }, { x: 50, y: 50 }] });
     assert.ok(context.operations.some(op => op[0] === 'quadraticCurveTo'));
+});
+
+test('blur, spotlight, dashed, arrowStyle and textStyle survive sanitization and render cleanly', () => {
+    const value = sanitizeDocument(document([
+        rect({ type: 'blur', blurRadius: 18 }),
+        rect({ type: 'spotlight', x: 50, y: 40, width: 120, height: 80 }),
+        { type: 'arrow', x: 10, y: 10, x2: 120, y2: 60, size: 6, color: '#cf6c43', arrowStyle: 'filled', dashed: true },
+        { type: 'text', x: 20, y: 30, text: '标题', fontSize: 24, size: 6, color: '#cf6c43', textStyle: 'badge' },
+    ], { frame: { padding: 32, backdrop: 'sunset', shadow: true } }), 400, 300);
+
+    assert.equal(value.objects.length, 4);
+    assert.equal(value.objects[0].type, 'blur');
+    assert.equal(value.objects[0].blurRadius, 18);
+    assert.equal(value.objects[0].opacity, 1);
+    assert.equal(value.objects[1].type, 'spotlight');
+    assert.equal(value.objects[2].arrowStyle, 'filled');
+    assert.equal(value.objects[2].dashed, true);
+    assert.equal(value.objects[3].textStyle, 'badge');
+    assert.deepEqual(value.frame, { padding: 32, backdrop: 'sunset', shadow: true });
+    assert.equal(getFramePadding(value), 32);
+
+    const canvas = mockCanvas(), image = { width: 400, height: 300 };
+    renderDocument(canvas, image, value, { scale: 1 });
+    assert.equal(canvas.width, 464);
+    assert.equal(canvas.height, 364);
+    const ops = canvas.getContext().operations;
+    assert.ok(ops.some(op => op[0] === 'fill' && op[1] === 'evenodd'));
+    assert.ok(ops.some(op => op[0] === 'setLineDash'));
+});
+
+test('cached pen bounds invalidate when points are mutated or extended', () => {
+    const pen = { type: 'pen', size: 4, points: [{ x: 10, y: 20 }, { x: 30, y: 40 }] };
+    assert.deepEqual(objectBounds(pen), { x: 8, y: 18, width: 24, height: 24 });
+    pen.points.push({ x: 80, y: 10 });
+    assert.deepEqual(objectBounds(pen), { x: 8, y: 8, width: 74, height: 34 });
+});
+
+test('image transforms map crop and annotation coordinates consistently', () => {
+    const doc = document([
+        { id: 'r1', type: 'rect', x: 10, y: 20, width: 80, height: 40 },
+        { id: 's1', type: 'step', x: 100, y: 50, number: 1, size: 6 },
+    ], { crop: { x: 0, y: 0, width: 400, height: 300 } });
+    const rotated = transformDocumentGeometry(doc, 400, 300, 'rotate-cw');
+    assert.deepEqual(rotated.crop, { x: 0, y: 0, width: 300, height: 400 });
+    assert.deepEqual({ x: rotated.objects[0].x, y: rotated.objects[0].y, w: rotated.objects[0].width, h: rotated.objects[0].height }, { x: 240, y: 10, w: 40, h: 80 });
+    assert.deepEqual({ x: rotated.objects[1].x, y: rotated.objects[1].y }, { x: 250, y: 100 });
+    const flipped = transformDocumentGeometry(doc, 400, 300, 'flip-h');
+    assert.equal(flipped.objects[1].x, 300);
+    assert.equal(flipped.objects[1].y, 50);
+});
+
+test('watermark sanitizes safely without mutating frame and renders across canvas', () => {
+    assert.equal(sanitizeWatermark({ text: '   ', mode: 'tile', opacity: 0.2 }), null);
+    const wm = sanitizeWatermark({ text: '@DtKit ', mode: 'corner', opacity: 0.99 });
+    assert.deepEqual(wm, { text: '@DtKit', mode: 'corner', opacity: 0.65 });
+
+    const value = sanitizeDocument(document([], {
+        frame: { padding: 24, backdrop: 'sunset', shadow: true },
+        watermark: { text: 'Confidential', mode: 'tile', opacity: 0.2 },
+    }), 400, 300);
+    assert.deepEqual(value.frame, { padding: 24, backdrop: 'sunset', shadow: true });
+    assert.deepEqual(value.watermark, { text: 'Confidential', mode: 'tile', opacity: 0.2 });
+
+    const canvas = mockCanvas();
+    renderDocument(canvas, { width: 400, height: 300 }, value, { scale: 1 });
+    assert.ok(canvas.getContext().operations.some(op => op[0] === 'fillText' && op[1] === 'Confidential'));
+    drawWatermark(canvas.getContext(), { text: 'Corner', mode: 'corner', opacity: 0.2 }, 400, 300);
+    assert.ok(canvas.getContext().operations.some(op => op[0] === 'fillText' && op[1] === 'Corner'));
 });

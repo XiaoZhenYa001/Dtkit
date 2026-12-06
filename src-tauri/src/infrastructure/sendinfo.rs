@@ -2,6 +2,11 @@
 use std::path::PathBuf;
 use tauri::{Manager, WebviewWindow};
 
+#[derive(serde::Deserialize)]
+struct ReceiverStatus {
+    running: bool,
+}
+
 fn executable(window: &WebviewWindow) -> Result<PathBuf, String> {
     let label = window.label();
     if label != "main" && !label.starts_with(super::quick_host::QUICK_HOST_LABEL_PREFIX) {
@@ -28,6 +33,34 @@ pub(crate) fn executable_path(app: &tauri::AppHandle) -> Result<PathBuf, String>
     }
     Err("尚未安装手机连接组件，请先运行 npm run build:sendinfo 或使用包含组件的安装包".into())
 }
+
+fn run_component(executable: PathBuf, argument: &str) -> Result<Vec<u8>, String> {
+    let mut command = std::process::Command::new(executable);
+    command.arg(argument);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("无法运行手机连接组件（{error}）"))?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = stderr.trim();
+    let reason = reason.strip_prefix("SendInfo: ").unwrap_or(reason);
+    if !reason.is_empty() {
+        return Err(reason.to_owned());
+    }
+    Err(format!(
+        "组件异常退出（{}），请检查 %LOCALAPPDATA%\\DtKit\\SendInfo\\last-error.txt",
+        output.status
+    ))
+}
+
 #[tauri::command]
 pub(crate) async fn sendinfo_component_status(
     window: WebviewWindow,
@@ -39,21 +72,10 @@ pub(crate) async fn sendinfo_component_status(
         }
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let mut command = std::process::Command::new(executable);
-        command.arg("--status");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let output = command.output().map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err("读取组件状态失败".into());
-        }
-        let mut status: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-        status["installed"] = true.into();
-        Ok(status)
+        let output = run_component(executable, "--status")?;
+        let status: ReceiverStatus = serde_json::from_slice(&output)
+            .map_err(|error| format!("组件返回的状态数据无效（{error}）"))?;
+        Ok(serde_json::json!({"installed":true,"running":status.running}))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -68,22 +90,7 @@ pub(crate) async fn open_sendinfo_component(window: WebviewWindow) -> Result<(),
         return Err("手机连接入口已停用".into());
     }
     let executable = executable(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut command = std::process::Command::new(executable);
-        command.arg("--open");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let output = command.output().map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(
-                "启动连接组件失败，请检查 %LOCALAPPDATA%\\DtKit\\SendInfo\\last-error.txt".into(),
-            );
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || run_component(executable, "--open").map(drop))
+        .await
+        .map_err(|e| e.to_string())?
 }

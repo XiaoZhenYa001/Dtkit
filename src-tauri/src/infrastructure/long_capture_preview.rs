@@ -69,7 +69,6 @@ pub(crate) fn preview_placement(
 #[cfg(target_os = "windows")]
 pub(crate) fn preview_data_url(width: u32, height: u32, pixels: &[u8]) -> Result<String, String> {
     use base64::Engine;
-    use std::io::Cursor;
     if width == 0
         || height == 0
         || (width as usize)
@@ -102,13 +101,11 @@ pub(crate) fn preview_data_url(width: u32, height: u32, pixels: &[u8]) -> Result
             );
         }
     }
-    let mut bytes = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(out)
-        .write_to(&mut bytes, image::ImageFormat::Png)
+    let png = super::screenshot_content::encode_png_fast(&out)
         .map_err(|error| format!("编码长截图预览失败：{error}"))?;
     Ok(format!(
         "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+        base64::engine::general_purpose::STANDARD.encode(png)
     ))
 }
 

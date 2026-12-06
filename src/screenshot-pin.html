@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>DtKit 贴图</title>
+    <link rel="stylesheet" href="./assets/remixicon-subset.css">
+    <link rel="stylesheet" href="./screenshot-pin/style.css">
+</head>
+<body>
+    <main id="pinShell" class="pin-shell" data-dragging="false">
+        <div id="pinDragSurface" class="pin-stage" title="拖动移动 · 双击关闭 · 滚轮缩放 · Alt+滚轮调透明度">
+            <img id="pinImage" class="pin-image" alt="置顶截图" draggable="false">
+        </div>
+
+        <div class="pin-resize-grip" data-pin-resize="true" title="拖动调整大小" aria-hidden="true"></div>
+
+        <div id="pinOsd" class="pin-osd" role="status" aria-live="polite" hidden></div>
+
+        <nav id="pinToolbar" class="pin-toolbar" aria-label="贴图快捷操作">
+            <button id="pinTopBtn" class="pin-btn is-active" type="button" aria-pressed="true" title="置顶切换 (T)">
+                <i class="ri-pushpin-line"></i>
+            </button>
+            <button id="pinResetBtn" class="pin-btn pin-scale-btn" type="button" title="恢复 1:1 原始大小 (0)">
+                <span id="pinScaleText">100%</span>
+            </button>
+            <label class="pin-opacity-control" title="透明度调节 (Alt+滚轮 或 [ / ])">
+                <input id="pinOpacity" type="range" min="25" max="100" step="5" value="100" aria-label="透明度">
+                <span id="pinOpacityText">100%</span>
+            </label>
+            <span class="pin-sep" aria-hidden="true"></span>
+            <button id="pinCopyBtn" class="pin-btn" type="button" title="复制到剪贴板 (Ctrl+C)">
+                <i class="ri-file-copy-line"></i>
+            </button>
+            <button id="pinSaveBtn" class="pin-btn" type="button" title="保存为 PNG (Ctrl+S)">
+                <i class="ri-save-3-line"></i>
+            </button>
+            <button id="pinCloseBtn" class="pin-btn is-danger" type="button" title="关闭贴图 (Esc / 双击)">
+                <i class="ri-close-line"></i>
+            </button>
+        </nav>
+
+        <div id="pinContextMenu" class="pin-context-menu" role="menu" hidden>
+            <button type="button" role="menuitem" data-pin-action="toggle-top">取消置顶 / 恢复置顶 (T)</button>
+            <button type="button" role="menuitem" data-pin-action="reset-size">恢复 1:1 尺寸 (0)</button>
+            <div class="pin-menu-divider" role="separator"></div>
+            <button type="button" role="menuitem" data-pin-action="opacity-100">透明度 100%</button>
+            <button type="button" role="menuitem" data-pin-action="opacity-75">透明度 75%</button>
+            <button type="button" role="menuitem" data-pin-action="opacity-50">透明度 50%</button>
+            <div class="pin-menu-divider" role="separator"></div>
+            <button type="button" role="menuitem" data-pin-action="copy">复制图像 (Ctrl+C)</button>
+            <button type="button" role="menuitem" data-pin-action="save">保存为 PNG (Ctrl+S)</button>
+            <button type="button" role="menuitem" class="is-danger" data-pin-action="close">关闭贴图 (Esc)</button>
+        </div>
+    </main>
+    <script type="module" src="./screenshot-pin/main.js"></script>
+</body>
+</html>

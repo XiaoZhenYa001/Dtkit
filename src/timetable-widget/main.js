@@ -1,5 +1,5 @@
 import { currentWeek, dateKey, todayCourses } from '../tools/timetable/model.js';
-import { liveContext, nextLiveRefresh } from '../tools/timetable/core.js';
+import { liveContext, nextLiveRefresh, tomorrowPreview } from '../tools/timetable/core.js';
 import { readState, updateState, STORAGE_KEY, CHANGED_EVENT } from '../tools/timetable/store.js';
 import { renderGrid, renderAgenda, applyBackground } from '../tools/timetable/view.js';
 import { createTimetableMotion } from '../tools/timetable/motion.js';
@@ -11,7 +11,7 @@ const motion = createTimetableMotion(signal);
 const pendingSettings = new Map(), disposers = [];
 const signatures = { today: '', week: '' };
 let state, timer, suspended = false, pinned, pinning = false, busy = false;
-let disposed = false, pendingRefresh = false, previousMode;
+let disposed = false, pendingRefresh = false, previousMode, widgetWeek = null, semesterId = '';
 let settingJob = Promise.resolve();
 
 function notice(message = '', error = false) {
@@ -39,20 +39,40 @@ async function syncPin() {
 function render() {
     clearTimeout(timer);
     if (disposed || !state || suspended || document.hidden) return;
-    const now = new Date(), today = dateKey(now), week = currentWeek(state, today);
-    const mode = state.settings.widgetMode, context = liveContext(state, now), count = todayCourses(state, today).length;
+    const now = new Date(), today = dateKey(now), actualWeek = currentWeek(state, today);
+    if (semesterId !== state.semester.id) { semesterId = state.semester.id; widgetWeek = null; }
+    const mode = state.settings.widgetMode;
+    if (mode !== 'week') widgetWeek = null;
+    const displayWeek = Math.max(1, Math.min(state.semester.totalWeeks, widgetWeek ?? actualWeek));
+    const context = liveContext(state, now), count = todayCourses(state, today).length;
     byId('ttWidgetTitle').textContent = state.semester.name;
-    byId('ttWidgetDate').textContent = `${new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(now)} · ${week < 1 ? '尚未开学' : week > state.semester.totalWeeks ? '学期已结束' : `第 ${week} 周`}`;
+    byId('ttWidgetDate').textContent = `${new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(now)} · ${actualWeek < 1 ? '尚未开学' : actualWeek > state.semester.totalWeeks ? '学期已结束' : `第 ${displayWeek} 周`}`;
     byId('ttWidgetPhase').textContent = context.label;
     byId('ttWidgetCount').textContent = count ? `今日 ${count} 堂课` : '留白的一天';
     byId('ttWidgetCurrent').textContent = context.course?.name || context.label;
-    byId('ttWidgetSummary').textContent = context.detail;
-    byId('ttWidgetCountdown').textContent = context.remainingMinutes ? `${context.phase === 'current' ? '距离下课' : '距离上课'} ${context.remainingMinutes} 分钟` : '';
+    let summaryText = context.detail;
+    let countdownText = context.remainingMinutes ? `${context.phase === 'current' ? '距离下课' : '距离上课'} ${context.remainingMinutes} 分钟` : '';
+    if (context.phase === 'done' || context.phase === 'empty') {
+        const tm = tomorrowPreview(state, now);
+        if (tm.courses.length) {
+            summaryText = `明日预告：${tm.courses.length} 堂课`;
+            countdownText = `首节「${tm.courses[0].name}」${tm.courses[0].room ? ` · ${tm.courses[0].room}` : ''}`;
+        }
+    }
+    byId('ttWidgetSummary').textContent = summaryText;
+    byId('ttWidgetCountdown').textContent = countdownText;
     byId('ttWidgetFocus').dataset.phase = context.phase;
     const progress = byId('ttWidgetProgress');
     progress.hidden = context.phase !== 'current';
     progress.style.setProperty('--tt-progress', `${Math.round(context.progress * 100)}%`);
     progress.setAttribute('aria-valuenow', String(Math.round(context.progress * 100)));
+    const prevBtn = byId('ttWidgetPrev'), nextBtn = byId('ttWidgetNext');
+    if (prevBtn && nextBtn) {
+        prevBtn.hidden = mode !== 'week';
+        nextBtn.hidden = mode !== 'week';
+        prevBtn.disabled = displayWeek <= 1;
+        nextBtn.disabled = displayWeek >= state.semester.totalWeeks;
+    }
     byId('ttWidgetMode').textContent = mode === 'today' ? '本周' : '今日';
     byId('ttWidgetMode').setAttribute('aria-label', mode === 'today' ? '切换为本周课表' : '切换为今日课程');
     byId('ttWidgetPin').setAttribute('aria-pressed', String(state.settings.widgetPinned));
@@ -60,13 +80,13 @@ function render() {
 
     const agenda = byId('ttWidgetAgenda'), board = byId('ttWidgetBoard');
     const active = mode === 'today' ? agenda : board;
-    const signature = JSON.stringify([state.semester, today, context.phase, context.segment?.start, context.course?.id,
+    const signature = JSON.stringify([state.semester, today, displayWeek, context.phase, context.segment?.start, context.course?.id,
         mode === 'week' ? [state.settings.showWeekend, state.settings.showOtherWeeks, state.settings.weekStartsOn, state.settings.density] : null]);
     if (signature !== signatures[mode]) {
         const scroll = board.querySelector('.tt-board-scroll'), left = scroll.scrollLeft, top = scroll.scrollTop;
         motion.content(active, () => {
             if (mode === 'today') renderAgenda(agenda, state);
-            else renderGrid(byId('ttWidgetGrid'), state, Math.max(1, Math.min(state.semester.totalWeeks, week)), false);
+            else renderGrid(byId('ttWidgetGrid'), state, displayWeek, false);
             scroll.scrollLeft = left; scroll.scrollTop = top;
         }, { animate: previousMode === mode });
         signatures[mode] = signature;
@@ -110,10 +130,22 @@ function changeSetting(name, value) {
     if (!state || disposed) return;
     pendingSettings.set(name, value);
     state.settings[name] = value;
-    render();
     if (!busy) settingJob = drainSettings();
+    render();
 }
 
+on(byId('ttWidgetPrev'), 'click', () => {
+    if (!state) return;
+    const actual = currentWeek(state, dateKey());
+    widgetWeek = Math.max(1, (widgetWeek ?? actual) - 1);
+    render();
+});
+on(byId('ttWidgetNext'), 'click', () => {
+    if (!state) return;
+    const actual = currentWeek(state, dateKey());
+    widgetWeek = Math.min(state.semester.totalWeeks, (widgetWeek ?? actual) + 1);
+    render();
+});
 on(byId('ttWidgetMode'), 'click', () => changeSetting('widgetMode', state?.settings.widgetMode === 'today' ? 'week' : 'today'));
 on(byId('ttWidgetPin'), 'click', () => changeSetting('widgetPinned', !state?.settings.widgetPinned));
 on(byId('ttWidgetClose'), 'click', async () => {

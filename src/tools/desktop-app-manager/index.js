@@ -53,22 +53,68 @@ function filteredApps() {
 }
 
 function appRow(app) {
-    const button = document.createElement('button'); button.type = 'button'; button.className = `app-manager-row${app.path === selectedPath ? ' is-selected' : ''}`; button.dataset.appPath = app.path;
-    const icon = document.createElement('span'); icon.className = 'app-manager-row__icon'; icon.innerHTML = app.icon ? `<img src="${app.icon}" alt="">` : '<i class="ri-apps-2-line"></i>';
-    const text = document.createElement('span'); text.className = 'app-manager-row__text'; const name = document.createElement('strong'); name.textContent = app.name; const path = document.createElement('small'); path.textContent = app.path; text.append(name, path);
-    const meta = document.createElement('span'); meta.className = 'app-manager-row__meta'; meta.textContent = app.manual ? '手动' : '开始菜单';
-    button.append(icon, text, meta); return button;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `app-manager-row${app.path === selectedPath ? ' is-selected' : ''}`;
+    button.dataset.appPath = app.path;
+    const icon = document.createElement('span');
+    icon.className = 'app-manager-row__icon';
+    if (app.icon) {
+        const img = document.createElement('img');
+        img.src = app.icon;
+        img.alt = '';
+        img.addEventListener('error', () => {
+            const fallback = document.createElement('i');
+            fallback.className = 'ri-apps-2-line';
+            icon.replaceChildren(fallback);
+        }, { once: true });
+        icon.append(img);
+    } else {
+        const fallback = document.createElement('i');
+        fallback.className = 'ri-apps-2-line';
+        icon.append(fallback);
+    }
+    const text = document.createElement('span');
+    text.className = 'app-manager-row__text';
+    const name = document.createElement('strong');
+    name.textContent = app.name;
+    const path = document.createElement('small');
+    path.textContent = app.path;
+    text.append(name, path);
+    const meta = document.createElement('span');
+    meta.className = 'app-manager-row__meta';
+    meta.textContent = app.manual ? '手动' : '开始菜单';
+    button.append(icon, text, meta);
+    return button;
 }
 
 function renderList() {
     const visible = filteredApps();
-    byId('appCountAll').textContent = apps.filter(app => !app.hidden).length;
-    byId('appCountMissing').textContent = apps.filter(app => !app.hidden && !app.icon).length;
-    byId('appCountManual').textContent = apps.filter(app => !app.hidden && app.manual).length;
-    byId('appCountHidden').textContent = apps.filter(app => app.hidden).length;
+    let countAll = 0;
+    let countMissing = 0;
+    let countManual = 0;
+    let countHidden = 0;
+    for (const app of apps) {
+        if (app.hidden) {
+            countHidden++;
+            continue;
+        }
+        countAll++;
+        if (!app.icon) countMissing++;
+        if (app.manual) countManual++;
+    }
+    byId('appCountAll').textContent = countAll;
+    byId('appCountMissing').textContent = countMissing;
+    byId('appCountManual').textContent = countManual;
+    byId('appCountHidden').textContent = countHidden;
     byId('appManagerSummary').textContent = `${visible.length} 条`;
     if (visible.length) byId('appManagerList').replaceChildren(...visible.map(appRow));
-    else { const empty=document.createElement('div'); empty.className='app-manager-empty'; empty.innerHTML='<i class="ri-search-line"></i><strong>没有匹配的应用</strong><span>可以刷新索引或手动添加应用。</span>'; byId('appManagerList').replaceChildren(empty); }
+    else {
+        const empty = document.createElement('div');
+        empty.className = 'app-manager-empty';
+        empty.innerHTML = '<i class="ri-search-line"></i><strong>没有匹配的应用</strong><span>可以刷新索引或手动添加应用。</span>';
+        byId('appManagerList').replaceChildren(empty);
+    }
 }
 
 function selectedApp() { return apps.find(app => app.path === selectedPath) || null; }

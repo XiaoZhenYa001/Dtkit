@@ -1,5 +1,5 @@
 use super::quick_host::QUICK_HOST_LABEL_PREFIX;
-use super::screenshot_content::{decode_png, png_bytes, MAX_SCREENSHOT_BYTES};
+use super::screenshot_content::{decode_png, encode_png_fast, png_bytes, MAX_SCREENSHOT_BYTES};
 use super::storage::StorageManager;
 use crate::path_safety::validate_leaf_filename;
 use base64::Engine;
@@ -30,6 +30,15 @@ pub(crate) async fn wait_for_hidden_window() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SnapWindowRect {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScreenCapture {
@@ -48,6 +57,8 @@ struct ScreenRegionCaptureSession {
     request: ScreenRequestContext,
     hidden_quick_hosts: Vec<TemporarilyHiddenQuickHost>,
     capture: Option<ScreenCapture>,
+    capture_png: Option<Vec<u8>>,
+    snap_windows: Vec<SnapWindowRect>,
     long_direction: Option<String>,
     long_mode: String,
     keep_hidden: bool,
@@ -73,6 +84,21 @@ pub(crate) struct ScreenRegionSource {
     capture: ScreenCapture,
     long_direction: Option<String>,
     long_mode: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<SnapWindowRect>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScreenRegionMeta {
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    long_direction: Option<String>,
+    long_mode: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<SnapWindowRect>,
 }
 
 #[derive(Default)]
@@ -330,6 +356,8 @@ async fn reserve_and_hide(
                         request,
                         hidden_quick_hosts,
                         capture: None,
+                        capture_png: None,
+                        snap_windows: Vec::new(),
                         long_direction,
                         long_mode,
                         keep_hidden,
@@ -559,9 +587,119 @@ fn validate_selected_capture(
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn capture_virtual_screen() -> Result<ScreenCapture, String> {
+fn enumerate_snap_windows(
+    virtual_x: i32,
+    virtual_y: i32,
+    virtual_w: u32,
+    virtual_h: u32,
+) -> Vec<SnapWindowRect> {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible,
+    };
+
+    struct CollectContext {
+        own_pid: u32,
+        vx: i32,
+        vy: i32,
+        vr: i32,
+        vb: i32,
+        rects: Vec<SnapWindowRect>,
+    }
+
+    unsafe extern "system" fn collect_window(hwnd: HWND, parameter: LPARAM) -> BOOL {
+        let ctx = &mut *(parameter.0 as *mut CollectContext);
+        if ctx.rects.len() >= 48 {
+            return BOOL(0);
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid = 0_u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == ctx.own_pid {
+            return BOOL(1);
+        }
+        let mut cloaked = 0_u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        if cloaked != 0 {
+            return BOOL(1);
+        }
+        let mut name = [0_u16; 128];
+        let count = GetClassNameW(hwnd, &mut name);
+        let class = String::from_utf16_lossy(&name[..count.max(0) as usize]);
+        if matches!(
+            class.as_str(),
+            "DtKitRegionMirror"
+                | "Progman"
+                | "WorkerW"
+                | "Windows.UI.Core.CoreWindow"
+                | "ApplicationManager_ImmersiveShellWindow"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+        ) {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        let got_extended = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        if !got_extended && GetWindowRect(hwnd, &mut rect).is_err() {
+            return BOOL(1);
+        }
+        let left = rect.left.max(ctx.vx);
+        let top = rect.top.max(ctx.vy);
+        let right = rect.right.min(ctx.vr);
+        let bottom = rect.bottom.min(ctx.vb);
+        let width = right.saturating_sub(left);
+        let height = bottom.saturating_sub(top);
+        if width < 24 || height < 24 {
+            return BOOL(1);
+        }
+        ctx.rects.push(SnapWindowRect {
+            x: left - ctx.vx,
+            y: top - ctx.vy,
+            width: width as u32,
+            height: height as u32,
+        });
+        BOOL(1)
+    }
+
+    let mut ctx = CollectContext {
+        own_pid: unsafe { GetCurrentProcessId() },
+        vx: virtual_x,
+        vy: virtual_y,
+        vr: virtual_x.saturating_add(virtual_w as i32),
+        vb: virtual_y.saturating_add(virtual_h as i32),
+        rects: Vec::with_capacity(24),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(collect_window),
+            LPARAM((&mut ctx as *mut CollectContext) as isize),
+        );
+    }
+    ctx.rects
+}
+
+#[cfg(target_os = "windows")]
+fn capture_virtual_screen_raw(
+) -> Result<(Vec<u8>, u32, u32, i32, i32, Vec<SnapWindowRect>), String> {
     use image::{ImageBuffer, Rgba};
-    use std::io::Cursor;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
@@ -580,6 +718,8 @@ pub(crate) fn capture_virtual_screen() -> Result<ScreenCapture, String> {
     if width <= 0 || height <= 0 || (width as i64) * (height as i64) > 100_000_000 {
         return Err("当前虚拟桌面尺寸无效或过大".to_string());
     }
+
+    let snap_windows = enumerate_snap_windows(x, y, width as u32, height as u32);
 
     let screen = unsafe { GetDC(HWND(std::ptr::null_mut())) };
     if screen.is_invalid() {
@@ -662,21 +802,30 @@ pub(crate) fn capture_virtual_screen() -> Result<ScreenCapture, String> {
     let image: ImageBuffer<Rgba<u8>, Vec<u8>> =
         ImageBuffer::from_raw(width as u32, height as u32, pixels)
             .ok_or_else(|| "创建截图图像失败".to_string())?;
-    let mut png = Vec::new();
-    image
-        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(|error| format!("编码截图失败: {error}"))?;
+    let png = encode_png_fast(&image).map_err(|error| format!("编码截图失败: {error}"))?;
+    Ok((png, width as u32, height as u32, x, y, snap_windows))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn capture_virtual_screen() -> Result<ScreenCapture, String> {
+    let (png, width, height, x, y, _) = capture_virtual_screen_raw()?;
     Ok(ScreenCapture {
         data_url: format!(
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(png)
         ),
-        width: width as u32,
-        height: height as u32,
+        width,
+        height,
         x,
         y,
         warning: None,
     })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn capture_virtual_screen_raw(
+) -> Result<(Vec<u8>, u32, u32, i32, i32, Vec<SnapWindowRect>), String> {
+    Err("截图与标注当前仅支持 Windows".to_string())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -692,97 +841,126 @@ struct CaptureRect {
     height: u32,
 }
 
+/// Reusable Win32 GDI capture context for scrolling screenshots, avoiding
+/// per-poll DC/Bitmap creation and destruction every 80ms.
 #[cfg(target_os = "windows")]
-fn capture_region_image(rect: CaptureRect) -> Result<image::RgbaImage, String> {
-    use image::{ImageBuffer, Rgba};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-        DIB_RGB_COLORS, SRCCOPY,
-    };
+struct RegionCapturer {
+    rect: CaptureRect,
+    screen: windows::Win32::Graphics::Gdi::HDC,
+    memory: windows::Win32::Graphics::Gdi::HDC,
+    bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
+    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    info: windows::Win32::Graphics::Gdi::BITMAPINFO,
+}
 
-    let width = i32::try_from(rect.width).map_err(|_| "长截图宽度无效".to_string())?;
-    let height = i32::try_from(rect.height).map_err(|_| "长截图高度无效".to_string())?;
-    let screen = unsafe { GetDC(HWND(std::ptr::null_mut())) };
-    if screen.is_invalid() {
-        return Err("无法读取长截图区域".to_string());
-    }
-    let memory = unsafe { CreateCompatibleDC(screen) };
-    if memory.is_invalid() {
-        unsafe { ReleaseDC(HWND(std::ptr::null_mut()), screen) };
-        return Err("无法创建长截图缓冲区".to_string());
-    }
-    let bitmap = unsafe { CreateCompatibleBitmap(screen, width, height) };
-    if bitmap.is_invalid() {
-        unsafe {
-            let _ = DeleteDC(memory);
-            ReleaseDC(HWND(std::ptr::null_mut()), screen);
+#[cfg(target_os = "windows")]
+impl RegionCapturer {
+    fn new(rect: CaptureRect) -> Result<Self, String> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC, SelectObject,
+            BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        };
+
+        let width = i32::try_from(rect.width).map_err(|_| "长截图宽度无效".to_string())?;
+        let height = i32::try_from(rect.height).map_err(|_| "长截图高度无效".to_string())?;
+        let screen = unsafe { GetDC(HWND(std::ptr::null_mut())) };
+        if screen.is_invalid() {
+            return Err("无法读取长截图区域".to_string());
         }
-        return Err("无法创建长截图位图".to_string());
-    }
-    let old = unsafe { SelectObject(memory, bitmap) };
-    let copied = unsafe {
-        BitBlt(
-            memory,
-            0,
-            0,
-            width,
-            height,
+        let memory = unsafe { CreateCompatibleDC(screen) };
+        if memory.is_invalid() {
+            unsafe { ReleaseDC(HWND(std::ptr::null_mut()), screen) };
+            return Err("无法创建长截图缓冲区".to_string());
+        }
+        let bitmap = unsafe { CreateCompatibleBitmap(screen, width, height) };
+        if bitmap.is_invalid() {
+            unsafe {
+                let _ = DeleteDC(memory);
+                ReleaseDC(HWND(std::ptr::null_mut()), screen);
+            }
+            return Err("无法创建长截图位图".to_string());
+        }
+        let old = unsafe { SelectObject(memory, bitmap) };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            bmiColors: [Default::default()],
+        };
+        Ok(Self {
+            rect,
             screen,
-            rect.x,
-            rect.y,
-            SRCCOPY | CAPTUREBLT,
-        )
-    };
-    if copied.is_err() {
-        unsafe {
-            SelectObject(memory, old);
-            let _ = DeleteObject(bitmap);
-            let _ = DeleteDC(memory);
-            ReleaseDC(HWND(std::ptr::null_mut()), screen);
-        }
-        return Err("复制长截图区域失败".to_string());
-    }
-    let mut info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            biHeight: -height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        bmiColors: [Default::default()],
-    };
-    let mut pixels = vec![0_u8; rect.width as usize * rect.height as usize * 4];
-    let lines = unsafe {
-        GetDIBits(
             memory,
             bitmap,
-            0,
-            rect.height,
-            Some(pixels.as_mut_ptr().cast()),
-            &mut info,
-            DIB_RGB_COLORS,
-        )
-    };
-    unsafe {
-        SelectObject(memory, old);
-        let _ = DeleteObject(bitmap);
-        let _ = DeleteDC(memory);
-        ReleaseDC(HWND(std::ptr::null_mut()), screen);
+            old,
+            info,
+        })
     }
-    if lines == 0 {
-        return Err("读取长截图像素失败".to_string());
+
+    fn capture(&mut self) -> Result<image::RgbaImage, String> {
+        use image::{ImageBuffer, Rgba};
+        use windows::Win32::Graphics::Gdi::{
+            BitBlt, GetDIBits, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+        };
+        let width = self.rect.width as i32;
+        let height = self.rect.height as i32;
+        unsafe {
+            BitBlt(
+                self.memory,
+                0,
+                0,
+                width,
+                height,
+                self.screen,
+                self.rect.x,
+                self.rect.y,
+                SRCCOPY | CAPTUREBLT,
+            )
+        }
+        .map_err(|_| "复制长截图区域失败".to_string())?;
+        let mut pixels = vec![0_u8; self.rect.width as usize * self.rect.height as usize * 4];
+        let lines = unsafe {
+            GetDIBits(
+                self.memory,
+                self.bitmap,
+                0,
+                self.rect.height,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut self.info,
+                DIB_RGB_COLORS,
+            )
+        };
+        if lines == 0 {
+            return Err("读取长截图像素失败".to_string());
+        }
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(self.rect.width, self.rect.height, pixels)
+            .ok_or_else(|| "创建长截图图像失败".to_string())
     }
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for RegionCapturer {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, ReleaseDC, SelectObject};
+        unsafe {
+            SelectObject(self.memory, self.old);
+            let _ = DeleteObject(self.bitmap);
+            let _ = DeleteDC(self.memory);
+            ReleaseDC(HWND(std::ptr::null_mut()), self.screen);
+        }
     }
-    ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(rect.width, rect.height, pixels)
-        .ok_or_else(|| "创建长截图图像失败".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -857,13 +1035,9 @@ impl LongImage {
     }
 
     fn into_capture(self, x: i32, y: i32) -> Result<ScreenCapture, String> {
-        use std::io::Cursor;
         let image = image::RgbaImage::from_raw(self.width, self.height, self.pixels)
             .ok_or_else(|| "生成长截图失败".to_string())?;
-        let mut png = Vec::new();
-        image
-            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-            .map_err(|error| format!("编码长截图失败: {error}"))?;
+        let png = encode_png_fast(&image).map_err(|error| format!("编码长截图失败: {error}"))?;
         if png.len() > MAX_SCREENSHOT_BYTES {
             return Err("长截图超过 100MB 限制".to_string());
         }
@@ -938,7 +1112,8 @@ fn capture_automatic_long_region(
     mut progress: impl FnMut(&str, Option<&LongImage>, u8),
 ) -> Result<ScreenCapture, String> {
     let vertical = direction == "vertical";
-    let mut previous = capture_region_image(rect)?;
+    let mut capturer = RegionCapturer::new(rect)?;
+    let mut previous = capturer.capture()?;
     let mut output = LongImage::new(&previous);
     let mut warning = None;
     let mut segments = 1;
@@ -965,7 +1140,7 @@ fn capture_automatic_long_region(
         }
         // Wait for two consecutive stable samples before attempting a seam.
         std::thread::sleep(Duration::from_millis(240));
-        let mut next = match capture_region_image(rect) {
+        let mut next = match capturer.capture() {
             Ok(frame) => frame,
             Err(error) => {
                 warning = Some(format!("读取画面失败：{error}；已保留已采集部分"));
@@ -979,7 +1154,7 @@ fn capture_automatic_long_region(
                 return Err("长截图已取消".into());
             }
             std::thread::sleep(Duration::from_millis(120));
-            let sample = match capture_region_image(rect) {
+            let sample = match capturer.capture() {
                 Ok(frame) => frame,
                 Err(error) => {
                     warning = Some(format!("读取画面失败：{error}；已保留已采集部分"));
@@ -1005,7 +1180,7 @@ fn capture_automatic_long_region(
         let overlap = reliable_forward_overlap(&previous, &next, vertical).or_else(|| {
             // Retry at the same position after the target has had more time to settle.
             std::thread::sleep(Duration::from_millis(300));
-            let retry = capture_region_image(rect).ok()?;
+            let retry = capturer.capture().ok()?;
             if !frames_are_equal(&next, &retry) {
                 return None;
             }
@@ -1144,8 +1319,11 @@ fn capture_manual_long_region(
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RETURN};
     let keys = ManualCaptureKeys::register()?;
     let vertical = direction == "vertical";
-    let mut previous = capture_region_image(rect)?;
+    let mut capturer = RegionCapturer::new(rect)?;
+    let mut previous = capturer.capture()?;
     let mut candidate = previous.clone();
+    let mut candidate_evaluated = true;
+    let mut candidate_unmatched = false;
     let mut output = LongImage::new(&previous);
     let mut changed_at = Instant::now();
     let started = Instant::now();
@@ -1175,7 +1353,7 @@ fn capture_manual_long_region(
         } {
             ready_for_finish = true;
         }
-        let next = match capture_region_image(rect) {
+        let next = match capturer.capture() {
             Ok(frame) => frame,
             Err(error) => {
                 warning = Some(format!("读取画面失败：{error}；已保留已采集部分"));
@@ -1185,12 +1363,19 @@ fn capture_manual_long_region(
         if !frames_are_equal(&candidate, &next) {
             candidate = next;
             changed_at = Instant::now();
+            candidate_evaluated = false;
+            candidate_unmatched = false;
         }
-        let mut message =
-            format!("手动滚动 · 已采集 {segments}/{max_segments} 段 · Enter 完成 · Esc 取消");
-        if changed_at.elapsed() >= Duration::from_millis(240)
+        let mut message = if candidate_unmatched {
+            "未匹配重叠：向回滚动后减小幅度，再稍停 · Enter 保留已采集部分 · Esc 取消".into()
+        } else {
+            format!("手动滚动 · 已采集 {segments}/{max_segments} 段 · Enter 完成 · Esc 取消")
+        };
+        if !candidate_evaluated
+            && changed_at.elapsed() >= Duration::from_millis(240)
             && !frames_are_equal(&previous, &candidate)
         {
+            candidate_evaluated = true;
             if let Some(overlap) = reliable_forward_overlap(&previous, &candidate, vertical) {
                 let appended = if vertical {
                     output.append_vertical(&candidate, overlap)
@@ -1202,6 +1387,7 @@ fn capture_manual_long_region(
                     break;
                 }
                 previous = candidate.clone();
+                candidate_unmatched = false;
                 segments += 1;
                 message = format!(
                     "手动滚动 · 已采集 {segments}/{max_segments} 段 · Enter 完成 · Esc 取消"
@@ -1212,6 +1398,7 @@ fn capture_manual_long_region(
                     break;
                 }
             } else {
+                candidate_unmatched = true;
                 message =
                     "未匹配重叠：向回滚动后减小幅度，再稍停 · Enter 保留已采集部分 · Esc 取消"
                         .into();
@@ -1492,11 +1679,10 @@ async fn start_reserved_capture(
     if !is_active() {
         return Ok(());
     }
-    let capture = tauri::async_runtime::spawn_blocking(capture_virtual_screen)
-        .await
-        .map_err(|error| format!("截图任务异常结束：{error}"))??;
-    let (capture_x, capture_y, capture_width, capture_height) =
-        (capture.x, capture.y, capture.width, capture.height);
+    let (capture_png, capture_width, capture_height, capture_x, capture_y, snap_windows) =
+        tauri::async_runtime::spawn_blocking(capture_virtual_screen_raw)
+            .await
+            .map_err(|error| format!("截图任务异常结束：{error}"))??;
     {
         let mut sessions = manager.sessions.lock().map_err(|_| "截图状态不可用")?;
         let Some(session) = sessions.get_mut(label) else {
@@ -1506,7 +1692,9 @@ async fn start_reserved_capture(
             return Ok(());
         }
         session.source_rect = (capture_x, capture_y, capture_width, capture_height);
-        session.capture = Some(capture);
+        session.capture = None;
+        session.capture_png = Some(capture_png);
+        session.snap_windows = snap_windows;
     }
     let overlay =
         WebviewWindowBuilder::new(app, label, WebviewUrl::App("screen-region.html".into()))
@@ -1550,20 +1738,21 @@ async fn start_reserved_capture(
             }
         }
     });
-    match show_session_window(overlay.clone(), label.to_string()).await {
-        Ok(true) => {
-            let _ = overlay.set_focus();
-            Ok(())
+    // Allow the overlay WebView to paint the frozen desktop frame first before
+    // showing via `show_screen_region_overlay`, with a 350ms fallback reveal so
+    // the window is never left hidden if frontend init is slow.
+    let fallback_overlay = overlay.clone();
+    let fallback_label = label.to_string();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        if fallback_overlay.is_visible().unwrap_or(true) {
+            return;
         }
-        Ok(false) => {
-            let _ = overlay.close();
-            Ok(())
+        if let Ok(true) = show_session_window(fallback_overlay.clone(), fallback_label).await {
+            let _ = fallback_overlay.set_focus();
         }
-        Err(error) => {
-            let _ = overlay.close();
-            Err(error)
-        }
-    }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -1610,15 +1799,85 @@ pub(crate) fn get_screen_region_capture(
     let session = sessions
         .get_mut(window.label())
         .ok_or_else(|| "截图选区会话不存在".to_string())?;
-    let capture = session
-        .capture
-        .take()
-        .ok_or_else(|| "截图选区画面不存在或已释放".to_string())?;
+    let capture = if let Some(capture) = session.capture.take() {
+        capture
+    } else if let Some(png) = session.capture_png.take() {
+        let (x, y, width, height) = session.source_rect;
+        ScreenCapture {
+            data_url: format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            ),
+            width,
+            height,
+            x,
+            y,
+            warning: None,
+        }
+    } else {
+        return Err("截图选区画面不存在或已释放".to_string());
+    };
     Ok(ScreenRegionSource {
         capture,
         long_direction: session.long_direction.clone(),
         long_mode: session.long_mode.clone(),
+        windows: session.snap_windows.clone(),
     })
+}
+
+#[tauri::command]
+pub(crate) fn get_screen_region_capture_meta(
+    window: WebviewWindow,
+    manager: tauri::State<'_, ScreenRegionCaptureManager>,
+) -> Result<ScreenRegionMeta, String> {
+    let sessions = manager
+        .sessions
+        .lock()
+        .map_err(|_| "截图选区状态不可用".to_string())?;
+    let session = sessions
+        .get(window.label())
+        .ok_or_else(|| "截图选区会话不存在".to_string())?;
+    let (x, y, width, height) = session.source_rect;
+    Ok(ScreenRegionMeta {
+        width,
+        height,
+        x,
+        y,
+        long_direction: session.long_direction.clone(),
+        long_mode: session.long_mode.clone(),
+        windows: session.snap_windows.clone(),
+    })
+}
+
+#[tauri::command]
+pub(crate) fn get_screen_region_capture_bytes(
+    window: WebviewWindow,
+    manager: tauri::State<'_, ScreenRegionCaptureManager>,
+) -> Result<tauri::ipc::Response, String> {
+    let mut sessions = manager
+        .sessions
+        .lock()
+        .map_err(|_| "截图选区状态不可用".to_string())?;
+    let session = sessions
+        .get_mut(window.label())
+        .ok_or_else(|| "截图选区会话不存在".to_string())?;
+    let bytes = session
+        .capture_png
+        .take()
+        .ok_or_else(|| "截图选区画面不存在或已释放".to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub(crate) async fn show_screen_region_overlay(window: WebviewWindow) -> Result<(), String> {
+    let label = window.label().to_string();
+    if !label.starts_with(REGION_OVERLAY_LABEL_PREFIX) {
+        return Ok(());
+    }
+    if show_session_window(window.clone(), label).await? {
+        let _ = window.set_focus();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1647,6 +1906,7 @@ pub(crate) async fn finish_screen_region_capture(
         }
         session.finishing = true;
         session.capture = None;
+        session.capture_png = None;
         session.clone()
     };
     let app = window.app_handle().clone();
@@ -1802,6 +2062,66 @@ pub(crate) async fn save_annotated_screenshot(
     .map_err(|error| format!("保存截图任务异常结束：{error}"))?
 }
 
+#[tauri::command]
+pub(crate) async fn save_exported_screenshot(
+    app: AppHandle,
+    storage: tauri::State<'_, StorageManager>,
+    filename: String,
+    data: Vec<u8>,
+) -> Result<String, String> {
+    let _work = super::launch::keep_native_work(&app);
+    validate_leaf_filename(&filename)?;
+    let lower = filename.to_ascii_lowercase();
+    let format = if lower.ends_with(".png") {
+        image::ImageFormat::Png
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        image::ImageFormat::Jpeg
+    } else if lower.ends_with(".webp") {
+        image::ImageFormat::WebP
+    } else {
+        return Err("仅支持保存 PNG、JPEG 或 WebP 格式截图".into());
+    };
+    if data.is_empty() || data.len() > MAX_SCREENSHOT_BYTES {
+        return Err("截图数据为空或超过 100 MB 限制".into());
+    }
+    let directory = storage.layout()?.screenshots;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Cursor, Write};
+        let dims = image::ImageReader::with_format(Cursor::new(&data), format)
+            .into_dimensions()
+            .map_err(|_| "截图图像格式无效或已损坏".to_string())?;
+        if dims.0 == 0
+            || dims.1 == 0
+            || dims.0 > 16_384
+            || dims.1 > 16_384
+            || u64::from(dims.0) * u64::from(dims.1) > 40_000_000
+        {
+            return Err("截图尺寸过大或无效".into());
+        }
+        fs::create_dir_all(&directory).map_err(|error| format!("创建截图目录失败：{error}"))?;
+        let path = directory.join(filename);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    "同名截图已存在".to_string()
+                } else {
+                    format!("创建截图文件失败：{error}")
+                }
+            })?;
+        if let Err(error) = file.write_all(&data) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(format!("保存截图失败：{error}"));
+        }
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|error| format!("保存截图任务异常结束：{error}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{remember_cancellation, request_key, ScreenRegionCaptureSession};
@@ -1858,6 +2178,8 @@ mod tests {
             request: request.clone(),
             hidden_quick_hosts: Vec::new(),
             capture: None,
+            capture_png: None,
+            snap_windows: Vec::new(),
             long_direction: None,
             long_mode: "automatic".into(),
             keep_hidden: false,

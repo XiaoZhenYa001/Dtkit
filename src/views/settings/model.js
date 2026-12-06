@@ -54,6 +54,24 @@ export function shortcutFromKeyboardEvent(event) {
     return keys.join('+');
 }
 
+export function canonicalShortcutKey(accelerator) {
+    if (typeof accelerator !== 'string' || !accelerator.trim()) return '';
+    return accelerator
+        .split('+')
+        .map(part => {
+            const token = part.trim().toLowerCase();
+            if (token === 'control' || token === 'ctrl') return 'ctrl';
+            if (token === 'super' || token === 'meta' || token === 'command' || token === 'win') return 'super';
+            if (token.startsWith('key') && token.length === 4) return token.slice(3);
+            if (token.startsWith('digit') && token.length === 6) return token.slice(5);
+            return token;
+        })
+        .filter(Boolean)
+        .sort()
+        .join('+');
+}
+
 export function findShortcutConflict(shortcuts, shortcutId, candidate) {
-    return Object.entries(shortcuts).find(([id, value]) => id !== shortcutId && value === candidate) || null;
+    const key = canonicalShortcutKey(candidate);
+    return Object.entries(shortcuts).find(([id, value]) => id !== shortcutId && canonicalShortcutKey(value) === key) || null;
 }

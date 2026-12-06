@@ -22,6 +22,8 @@ pub(crate) struct QuickHostTarget {
     pub(crate) kind: QuickHostKind,
     #[serde(default)]
     pub(crate) tool_id: Option<String>,
+    #[serde(default)]
+    pub(crate) action: Option<String>,
 }
 
 impl QuickHostTarget {
@@ -32,6 +34,27 @@ impl QuickHostTarget {
         Ok(Self {
             kind: QuickHostKind::Tool,
             tool_id: Some(tool_id),
+            action: None,
+        })
+    }
+
+    pub(crate) fn tool_with_action(tool_id: String, action: String) -> Result<Self, String> {
+        if !is_supported_tool_id(&tool_id) {
+            return Err("工具标识无效".to_string());
+        }
+        let clean = action.trim();
+        if clean.is_empty()
+            || clean.len() > 32
+            || !clean
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("工具动作标识无效".to_string());
+        }
+        Ok(Self {
+            kind: QuickHostKind::Tool,
+            tool_id: Some(tool_id),
+            action: Some(clean.to_string()),
         })
     }
 
@@ -39,6 +62,7 @@ impl QuickHostTarget {
         Self {
             kind: QuickHostKind::Palette,
             tool_id: None,
+            action: None,
         }
     }
 
@@ -59,10 +83,17 @@ impl QuickHostTarget {
     fn initial_url(&self, instance_id: &str) -> String {
         match self.kind {
             QuickHostKind::Palette => format!("quick.html?kind=palette&instanceId={instance_id}"),
-            QuickHostKind::Tool => format!(
-                "quick.html?kind=tool&toolId={}&instanceId={instance_id}",
-                self.tool_id.as_deref().unwrap_or_default(),
-            ),
+            QuickHostKind::Tool => {
+                let base = format!(
+                    "quick.html?kind=tool&toolId={}&instanceId={instance_id}",
+                    self.tool_id.as_deref().unwrap_or_default(),
+                );
+                if let Some(action) = self.action.as_deref() {
+                    format!("{base}&captureAction={action}")
+                } else {
+                    base
+                }
+            }
         }
     }
 }
@@ -269,12 +300,20 @@ impl QuickHostManager {
         let Ok(active_labels) = self.active_labels.read().map(|labels| labels.clone()) else {
             return false;
         };
+        let retained_labels = self
+            .retained_labels
+            .read()
+            .map(|labels| labels.clone())
+            .unwrap_or_default();
         for (label, window) in app.webview_windows() {
             if label.starts_with(QUICK_HOST_LABEL_PREFIX)
-                && !active_labels.contains(&label)
+                && (!active_labels.contains(&label) || retained_labels.contains(&label))
                 && window.is_visible().is_ok_and(|visible| !visible)
             {
-                released |= window.close().is_ok();
+                if window.close().is_ok() {
+                    self.remove_label(&label);
+                    released = true;
+                }
             }
         }
         released
@@ -436,5 +475,16 @@ mod tests {
             format!("{QUICK_HOST_LABEL_PREFIX}{first}"),
             format!("{QUICK_HOST_LABEL_PREFIX}{second}")
         );
+    }
+
+    #[test]
+    fn tool_action_url_appends_capture_action_safely() {
+        let target = QuickHostTarget::tool_with_action("screenshot-annotator".into(), "long".into()).unwrap();
+        assert!(target.validate().is_ok());
+        assert_eq!(
+            target.initial_url("quick-host-9"),
+            "quick.html?kind=tool&toolId=screenshot-annotator&instanceId=quick-host-9&captureAction=long"
+        );
+        assert!(QuickHostTarget::tool_with_action("screenshot-annotator".into(), "../bad".into()).is_err());
     }
 }

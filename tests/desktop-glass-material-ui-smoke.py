@@ -2,14 +2,58 @@
 import importlib.util
 from io import BytesIO
 import math
+import re
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'tests/artifacts/desktop-liquid-glass'
 spec=importlib.util.spec_from_file_location('launcher_helpers',ROOT/'tests/desktop-launcher-ui-smoke.py')
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
+
+ARTWORK_FIXTURE = r"""
+(() => {
+    function glyph(color) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 32;
+        const brush = canvas.getContext('2d');
+        brush.strokeStyle = color;
+        brush.lineWidth = 5;
+        brush.lineJoin = 'round';
+        brush.strokeRect(6, 6, 20, 20);
+        return canvas.toDataURL('image/png');
+    }
+    const { invoke } = window.__TAURI__.core;
+    window.__TAURI__.core.invoke = async (name, args) => {
+        if (name === 'desktop_get_app_icon') return glyph('#151515');
+        const result = await invoke(name, args);
+        if (name === 'desktop_scan') {
+            result.images[0].icon = glyph('#03ab89');
+            result.others[0].icon = glyph('#f8fafb');
+        }
+        return result;
+    };
+})();
+"""
+
+def text_contrast(page, target):
+    """Sample the composited surface directly beneath the text."""
+    box = target.bounding_box()
+    foreground = target.evaluate("node => getComputedStyle(node).color")
+    target.evaluate("node => node.style.visibility = 'hidden'")
+    try:
+        pixel = page.screenshot(clip={'x': int(box['x'] + box['width'] / 2),
+                                      'y': int(box['y'] + box['height'] / 2), 'width': 1, 'height': 1})
+    finally:
+        target.evaluate("node => node.style.removeProperty('visibility')")
+    def luminance(rgb):
+        channels = [value / 255 for value in rgb]
+        linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
+        return sum(v * w for v, w in zip(linear, (.2126, .7152, .0722)))
+    front = luminance(map(int, re.findall(r'\d+', foreground)[:3]))
+    back = luminance(Image.open(BytesIO(pixel)).convert('RGB').getpixel((0, 0)))
+    return (max(front, back) + .05) / (min(front, back) + .05)
 
 def rounded_material_pixels(browser,base):
     for scale in (1,1.5,2):
@@ -57,42 +101,78 @@ def main():
             browser=p.chromium.launch(headless=True)
             rounded_material_pixels(browser,base)
             context=browser.new_context(viewport={'width':1120,'height':620})
-            context.add_init_script(h.MOCK_TAURI)
+            context.add_init_script(h.MOCK_TAURI + ARTWORK_FIXTURE)
             page=context.new_page();errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(base+'/desktop-organizer/space.html',wait_until='networkidle')
             h.open_panel(page);h.idle(page)
             surface=page.locator('.launcher-material')
-            page.evaluate("document.body.style.background='radial-gradient(ellipse at 18% 20%,#89b0c5,transparent 55%),radial-gradient(ellipse at 80% 80%,#b2a2bd,transparent 60%),#25364e'")
-            before=surface.evaluate("node=>getComputedStyle(node,'::before').backgroundImage")
-            page.mouse.move(900,180)
-            page.wait_for_function("document.querySelector('.launcher-material').style.getPropertyValue('--glass-light-x') !== ''")
-            after=surface.evaluate("node=>getComputedStyle(node,'::before').backgroundImage")
-            assert before!=after,(before,after)
-            page.mouse.down()
-            expect(surface).to_have_attribute('data-glass-pressed','true')
-            assert surface.evaluate("node=>getComputedStyle(node).getPropertyValue('--glass-press-boost').trim()")=='.08'
-            page.mouse.up()
-            expect(surface).not_to_have_attribute('data-glass-pressed','true')
-            page.screenshot(path=str(OUT/'space-dark.png'))
-            print('PASS: geometry-based lighting follows input, press/release feedback clears')
-
-            page.evaluate("window.__emit('desktop-space-settings-changed',{reducedMotion:true})")
-            page.mouse.move(250,190)
-            assert surface.evaluate("node=>node.style.getPropertyValue('--glass-light-x')")==''
-            page.mouse.down()
-            expect(surface).not_to_have_attribute('data-glass-pressed','true')
-            page.mouse.up()
-            page.emulate_media(reduced_motion='reduce')
-            page.evaluate("window.__emit('desktop-space-settings-changed',{reducedMotion:false})")
-            page.mouse.move(700,190)
-            assert surface.evaluate("node=>node.style.getPropertyValue('--glass-light-x')")==''
-            print('PASS: application and OS reduced motion both disable moving material lighting')
-
-            page.emulate_media(reduced_motion='no-preference')
-            page.evaluate("window.__emit('desktop-space-opened',{session:50,lightBackground:true})")
-            h.idle(page)
-            page.screenshot(path=str(OUT/'space-light.png'))
+            card=h.card(page,'Alpha.txt')
+            art=card.locator('.file-art')
+            def finish_paint():
+                page.evaluate('()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+            def glass():
+                return surface.evaluate("""node=>[getComputedStyle(node).backgroundImage,
+                    ...['::before','::after'].map(part=>getComputedStyle(node,part).backgroundImage)]""")
+            def backdrop(color, grid, light, session):
+                page.evaluate('''async ({color,grid,light,session})=>{
+                    document.body.style.background=color;
+                    await window.__emit('desktop-space-opened',{session,lightBackground:light,backgroundLuminance:grid});
+                }''',{'color':color,'grid':grid,'light':light,'session':session})
+                h.idle(page)
+                finish_paint()
+            for color,grid,light,session in [('#000',[0]*45,False,47),('#fff',[1]*45,True,48)]:
+                backdrop(color,grid,light,session)
+                ink='light' if light else 'dark'
+                expect(card.locator('.file-name')).to_have_attribute('data-ink',ink)
+                expect(page.locator('#spaceStatus')).to_have_attribute('data-ink',ink)
+                ratios = [text_contrast(page, node) for node in (
+                    card.locator('.file-name > span'), page.locator('#spaceStatus'))]
+                assert min(ratios) >= 4.5, (color, ratios)
+                print(f'PASS: {color} file name {ratios[0]:.1f}:1, status {ratios[1]:.1f}:1')
+                for name, tone in [('Demo Tool', 'dark'), ('Archive.bin', 'pale'), ('Photo.png', None)]:
+                    tile = h.card(page, name).locator('.file-art')
+                    image = tile.locator('img')
+                    expect(image).to_be_visible()
+                    if tone:
+                        expect(image).to_have_attribute('data-tone', tone)
+                    else:
+                        assert image.get_attribute('data-tone') is None
+                    needs_support = tone == ('pale' if light else 'dark')
+                    assert (tile.evaluate('n=>getComputedStyle(n).backgroundColor') != 'rgba(0, 0, 0, 0)') == needs_support
+                def empty_glass():
+                    return Image.open(BytesIO(page.screenshot())).convert('RGB').crop((600, 380, 740, 440))
+                finish_paint()
+                reference=empty_glass()
+                before=glass()
+                page.mouse.move(650,410)
+                finish_paint()
+                difference=ImageChops.difference(empty_glass(), reference)
+                assert not difference.getbbox(), ('Empty glass changed under the pointer', difference.getbbox(), difference.getextrema())
+                card.hover()
+                expect(card.locator('.pin-button')).to_have_css('opacity', '1')
+                assert card.evaluate('n=>getComputedStyle(n).backgroundColor')=='rgba(0, 0, 0, 0)'
+                assert art.evaluate("n=>getComputedStyle(n,'::before').content")=='none'
+                assert art.evaluate('n=>getComputedStyle(n).transform')=='none'
+                page.mouse.down(); finish_paint()
+                assert glass()==before
+                page.mouse.up()
+                page.locator('#spaceSearch').focus()
+                page.screenshot(path=str(OUT/f'glass-{ink}-ink.png'))
+                # Clear selection for the next hover assertion.
+                page.locator('[data-filter="document"]').click()
+                page.locator('[data-filter="all"]').click()
+            # Place a horizontal brightness transition between the artwork and its label.
+            backdrop('linear-gradient(#101010 34%, #f7f7f7 35%)',[0]*18+[1]*27,False,49)
+            expect(card).to_have_attribute('data-ink','dark')
+            expect(card.locator('.file-name')).to_have_attribute('data-ink','light')
+            page.screenshot(path=str(OUT/'space-mixed.png'))
+            backdrop('linear-gradient(90deg, #222 43%, #eee 44%)', ([0]*4+[1]*5)*5, False, 50)
+            assert page.locator('.file-name[data-seam]').count() > 0
+            backdrop('linear-gradient(90deg, #777, #bbb)', [(.18+.04*i) for i in range(9)]*5, False, 50)
+            assert page.locator('.file-name[data-ink=dark]').count() and page.locator('.file-name[data-ink=light]').count()
+            assert page.locator('.file-name[data-seam]').count() == 0
+            print('PASS: static glass pixels, no card hover glow, separate artwork/caption ink on mixed desktop')
             # The fallback is one uniform surface: old local desktop ink must
             # not survive on top of it, even on a mixed-brightness desktop.
             page.evaluate("window.__emit('desktop-space-opened',{session:51,lightBackground:false,backgroundLuminance:Array(45).fill(.95)})")

@@ -4,17 +4,37 @@
     color-scheme: dark;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
     font-size: 14px; color: var(--space-ink); background: transparent;
-    --space-radius: 28px; --space-ink: #f4f6fb; --space-muted: #dae1edc7;
+    --space-radius: 28px; --space-ink: #f4f6fb; --space-muted: #d3dce2; --space-error: #ffc2bb;
     --space-line: #ffffff29; --space-selected: #ffffff21; --space-hover: #ffffff0e;
     --space-panel: #222b39; --space-shadow: #07101c66; --space-blue: #b9ddff;
     --glass-opacity: .68; --glass-blur: 30px; --icon-side: 64px; --icon-image: 42px;
     --space-text-shadow: 0 1px 3px #0008; --space-glyph: #eff6ff;
 }
 :root[data-appearance=light] {
-    color-scheme: light; --space-ink: #202b3b; --space-muted: #28394dd1;
+    color-scheme: light; --space-ink: #202b3b; --space-muted: #34424e; --space-error: #81251e;
     --space-line: #19304729; --space-selected: #ffffff38; --space-hover: #ffffff1f;
     --space-blue: #286da6; --space-shadow: #172b4529;
     --space-text-shadow: 0 1px 1px #ffffff40; --space-glyph: #526980;
+}
+/* Local ink follows the wallpaper beneath each control or caption. Glass and layout
+   keep their own appearance, even across a bright window on a dark desktop. */
+:root,.launcher [data-ink=dark] {
+    --dark-art-support: #dce9ecac; --pale-art-support: transparent;
+    --caption-support: #17212be8;
+}
+:root[data-appearance=light],.launcher [data-ink=light] {
+    --dark-art-support: transparent; --pale-art-support: #263441a6;
+    --caption-support: #f1f5f7eb;
+}
+.launcher [data-ink=dark] {
+    --space-error: #ffc2bb;
+    --space-ink: #f4f6fb; --space-muted: #e4ebf0; --space-blue: #d0e9ff;
+    --space-glyph: #f0f5fa; --space-text-shadow: 0 1px 2px #0007;
+}
+.launcher [data-ink=light] {
+    --space-error: #81251e;
+    --space-ink: #15212c; --space-muted: #233441; --space-blue: #19466a;
+    --space-glyph: #354758; --space-text-shadow: 0 1px 1px #ffffff59;
 }
 * { box-sizing: border-box }
 html,body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent }
@@ -33,6 +53,16 @@ kbd { font: 10px/1.5 "Segoe UI",sans-serif; border: 1px solid #ffffff26; padding
 .launcher-material { position: absolute; inset: 0; z-index: -1; transform-origin: center }
 .launcher-inner { display: flex; flex-direction: column; height: 100%; padding: 24px 26px 0; min-height: 0; transform-origin: center }
 .launcher.is-moving { will-change: transform,opacity }
+.launcher-navigation { position: relative; display: flow-root; flex: none }
+.launcher-navigation .launcher-filters { width: fit-content; max-width: 100% }
+.pin-drop-zone {
+    position: absolute; inset: 12px 0 7px; display: flex; align-items: center; padding-inline: 12px; gap: 9px;
+    border: 1px dashed var(--space-blue); border-radius: 12px; background: var(--space-hover); color: var(--space-ink);
+    font-size: 13px; font-weight: 550;
+}
+.pin-drop-zone i { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--space-selected); color: var(--space-blue); font-size: 16px }
+.pin-drop-zone.is-target { border-style: solid; background: var(--space-selected); box-shadow: inset 0 0 0 1px var(--space-blue) }
+.launcher-navigation:has(.pin-drop-zone:not([hidden])) nav { visibility: hidden }
 .launcher-header { display: flex; align-items: center; gap: 14px; flex-shrink: 0 }
 .launcher-header h1 { font-size: 16px; font-weight: 500; display: flex; align-items: center; gap: 9px; margin: 0; white-space: nowrap; letter-spacing: .3px }
 .launcher-header h1 i { font-size: 20px; font-weight: 400 }
@@ -43,16 +73,19 @@ kbd { font: 10px/1.5 "Segoe UI",sans-serif; border: 1px solid #ffffff26; padding
 .launcher-search input::placeholder { color: var(--space-muted) }
 .launcher-search:focus-within { border-color: #c9e6ff66; box-shadow: 0 0 0 3px #c9e6ff07,inset 0 1px 1px #ffffff29 }
 .launcher-search:focus-within>i { color: var(--space-blue) }
-.launcher-search kbd { font-size: 10px; color: var(--space-muted); opacity: .7 }
+.launcher-search kbd { font-size: 10px; color: var(--space-muted); opacity: .9; transition: opacity .15s }
+.launcher-search:focus-within kbd,
+.launcher-search:has(input:not(:placeholder-shown)) kbd { opacity: 0; pointer-events: none; width: 0; overflow: hidden }
+:root[data-appearance=light] .launcher-search { border-color: #15212c24; background: #ffffff78; box-shadow: inset 0 1px 1px #ffffff88, 0 2px 8px #0f172a0f }
+:root[data-appearance=light] .launcher-filters { background: #15212c10 }
+:root[data-appearance=light] .filter-indicator { border-color: #15212c1a; background: linear-gradient(160deg,#ffffffc8,#ffffff8c); box-shadow: inset 0 1px 1px #ffffff, 0 2px 6px #0f172a14 }
 .icon-button { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 50%; flex-shrink: 0; font-size: 18px; color: var(--space-muted); transition: background .15s }
-.icon-button:hover { background: var(--space-selected) }
 .launcher-filters { position: relative; display: flex; gap: 5px; margin: 21px 0 16px; flex-shrink: 0; align-self: flex-start }
 .launcher-filters button { position: relative; z-index: 1; padding: 6px 17px; border-radius: 18px; color: var(--space-muted); font-size: 12px; white-space: nowrap; transition: color .15s }
 .launcher-filters button[aria-pressed=true] { color: var(--space-ink) }
 .filter-indicator { position: absolute; left: 0; top: 0; border: 1px solid #ffffff1c; background: linear-gradient(160deg,#ffffff24,#ffffff0c); box-shadow: inset 0 1px 1px #ffffff2b,0 2px 6px #070d1712; border-radius: 18px; pointer-events: none }
 .launcher-breadcrumb { display: flex; align-items: center; gap: 10px; margin: 18px 0 16px; min-height: 31px; flex-shrink: 0; color: var(--space-muted); font-size: 12px }
 .launcher-breadcrumb button { padding: 5px 3px; border-radius: 7px; white-space: nowrap }
-.launcher-breadcrumb button:hover { background: var(--space-hover) }
 #folderName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--space-ink) }
 #folderTrail { display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden }
 #folderTrail:empty { display: none }
@@ -66,12 +99,20 @@ kbd { font: 10px/1.5 "Segoe UI",sans-serif; border: 1px solid #ffffff26; padding
 .launcher-pinned { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #ffffff12 }
 .launcher-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(98px,1fr)); gap: 13px 9px; min-height: 0 }
 .launcher-card { position: relative; min-width: 0; transform-origin: center; border-radius: 16px; transition: background .16s; user-select: none }
-.launcher-card:hover { background: var(--space-hover) }
 .launcher-card[data-selected=true] { background: #ffffff13; box-shadow: inset 0 0 0 1px #ffffff1a }
 .launcher-card.is-dragging { opacity: .25 }
-.launcher-card.drop-before:before,.launcher-grid.drop-at-end:after { content: ""; position: absolute; width: 3px; top: 6px; bottom: 6px; left: -6px; border-radius: 2px; background: var(--space-blue); box-shadow: 0 0 8px #8ab9ff3b }
-.launcher-grid.drop-at-end { position: relative }
-.launcher-grid.drop-at-end:after { left: auto; right: 0; height: 84px; top: auto; bottom: 5px }
+.launcher.is-dragging,.launcher.is-dragging * { cursor: grabbing }
+.drag-ghost { position: absolute; inset: 0 auto auto 0; z-index: 7; display: flex; align-items: center; gap: 8px; width: max-content; max-width: min(225px,70%); padding: 4px 12px 4px 5px; border: 1px solid var(--space-line); border-radius: 11px; pointer-events: none; background: var(--space-panel); color: var(--space-ink); box-shadow: 0 5px 16px var(--space-shadow); }
+.drag-ghost .file-art { --icon-tile-size: 26px; --icon-image: 20px }
+.drag-ghost .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 550 }
+:root[data-appearance=light] .drag-ghost { background: #e2eaf1 }
+.launcher-card.drop-before::before,.launcher-card.drop-after::after { content: ""; pointer-events: none; position: absolute; inset-block: 6px; left: 0; width: 3px; border-radius: 3px; background: var(--space-blue); }
+.launcher-card.drop-after::after { left: auto; right: 0 }
+@media(prefers-reduced-motion:no-preference) {
+    html:not([data-reduced-motion=true]) .launcher.is-dragging .launcher-file { transition: transform 150ms cubic-bezier(.23,1,.32,1) }
+    html:not([data-reduced-motion=true]) .launcher.is-dragging .drop-before .launcher-file { transform: translateX(5px) }
+    html:not([data-reduced-motion=true]) .launcher.is-dragging :is(.drop-after,.drop-neighbor) .launcher-file { transform: translateX(-5px) }
+}
 .launcher-file { display: flex; align-items: center; flex-direction: column; width: 100%; gap: 10px; padding: 10px 6px 11px; border-radius: 16px; min-width: 0 }
 .launcher-file:active { translate: none }
 /* A stable optical grid: no transforms or artificial sharpening on the artwork. */
@@ -79,14 +120,19 @@ kbd { font: 10px/1.5 "Segoe UI",sans-serif; border: 1px solid #ffffff26; padding
 .file-icon { display: grid; place-items: center; width: var(--icon-image); height: var(--icon-image); color: var(--space-glyph); fill: currentColor; position: relative; filter: drop-shadow(0 2px 2px #06112526) }
 .launcher-glyph { display: block; width: 100%; height: 100%; overflow: visible }
 .file-art[data-kind=app] .file-icon:not(.file-icon-real),.file-art[data-kind=other] .file-icon:not(.file-icon-real) { width: 80%; height: 80% }
+.file-art:has(img[data-tone=dark]) { background-color: var(--dark-art-support) }
+.file-art:has(img[data-tone=pale]) { background-color: var(--pale-art-support) }
 .file-icon-real { background: none; border: 0; box-shadow: none; filter: none }
 .file-icon-img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none }
 .file-extension { position: absolute; bottom: 5px; left: 0; right: 0; font: 600 8px/1.3 "Segoe UI",sans-serif; color: #688098; text-align: center; letter-spacing: .25px }
-.launcher-file .file-name { width: 100%; font-size: 13px; line-height: 1.4; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-height: 2.8em; text-align: center; text-shadow: var(--space-text-shadow); pointer-events: none }
+.launcher-file .file-name[data-seam] > span {
+    background: var(--caption-support); border-radius: 4px; box-decoration-break: clone;
+    box-shadow: 2px 0 var(--caption-support),-2px 0 var(--caption-support);
+}
+.launcher-file .file-name { color: var(--space-ink); width: 100%; font-size: 13px; line-height: 1.4; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-height: 2.8em; text-align: center; text-shadow: var(--space-text-shadow); pointer-events: none }
 .pin-button { position: absolute; right: 4px; top: 4px; display: grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; color: var(--space-muted); background: #344153e6; font-size: 13px; opacity: 0; transition: opacity .15s }
-.launcher-card:hover .pin-button,.launcher-card:focus-within .pin-button,.launcher-card[data-selected=true] .pin-button,.pin-button[aria-pressed=true] { opacity: 1 }
+.launcher-card:is(:hover,:focus-within,[data-selected=true]) .pin-button,.pin-button[aria-pressed=true] { opacity: 1 }
 .pin-button[aria-pressed=true] { background: transparent; color: var(--space-blue) }
-.pin-button:hover { background: var(--space-selected) }
 :root[data-appearance=light] .pin-button:not([aria-pressed=true]) { background: #e1eaf2eb; color: #4c627b }
 .launcher-card[data-ink=light] .pin-button:not([aria-pressed=true]) { background: #e1eaf2eb; color: #4c627b }
 .launcher-card[data-ink=dark] .pin-button:not([aria-pressed=true]) { background: #344153e6; color: #dae1ed }
@@ -96,8 +142,12 @@ kbd { font: 10px/1.5 "Segoe UI",sans-serif; border: 1px solid #ffffff26; padding
 .launcher-empty p { margin: 0 }
 .launcher-footer { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 45px; padding: 9px 0; border-top: 1px solid #ffffff12; font-size: 11px; color: var(--space-muted); flex-shrink: 0 }
 #spaceStatus { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-#spaceStatus[data-error=true] { color: #ffb1b1 }
+#spaceStatus[data-error=true] { color: var(--space-error) }
+#undoSpaceEdit { flex: none; margin-right: auto; padding: 4px 10px; border: 1px solid var(--space-line); border-radius: 7px; color: var(--space-blue); font-weight: 600 }
 .launcher-hints { display: flex; gap: 5px; white-space: nowrap; align-items: center }
+.drag-hint { color: var(--space-ink) }
+.drag-hint,.launcher.is-dragging :is(.launcher-hints,#undoSpaceEdit) { display: none }
+.launcher.is-dragging .drag-hint { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap }
 
 .launcher-preview { position: absolute; inset: 18px; z-index: 6; isolation: isolate }
 .preview-material { position: absolute; inset: 0; z-index: -1; border-radius: 22px; border: 1px solid var(--space-line); transform-origin: center }
@@ -110,7 +160,6 @@ kbd { font: 10px/1.5 "Segoe UI",sans-serif; border: 1px solid #ffffff26; padding
 .preview-inner small { display: block; color: var(--space-muted); font-size: 11px; margin-top: 3px }
 .preview-actions { display: flex; align-items: center; gap: 14px; flex-shrink: 0 }
 #previewOpen { display: flex; align-items: center; gap: 6px; border-radius: 14px; background: var(--space-hover); padding: 7px 12px; font-size: 12px }
-#previewOpen:hover { background: var(--space-selected) }
 .preview-content { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 22px; overflow: auto }
 .preview-content pre { align-self: flex-start; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; width: 100%; font: 13px/1.75 Consolas,"Microsoft YaHei",monospace; user-select: text }
 .preview-content>img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px }
@@ -118,10 +167,10 @@ kbd { font: 10px/1.5 "Segoe UI",sans-serif; border: 1px solid #ffffff26; padding
 .preview-metadata>i { font-size: 42px; opacity: .8 }
 .preview-metadata p { margin: 0; font-size: 13px }
 .preview-metadata code { overflow-wrap: anywhere; font-size: 11px; user-select: text }
-.launcher[data-preview=true] .launcher-lists { opacity: .2; filter: blur(1px) }
+.launcher[data-preview=true] .launcher-lists { opacity: .18 }
 .launcher-menu { position: absolute; z-index: 9; min-width: 190px; padding: 6px; margin: 0; border-radius: 15px; border: 1px solid var(--space-line); list-style: none }
 .launcher-menu button { display: flex; align-items: center; justify-content: space-between; gap: 24px; width: 100%; padding: 8px 10px; border-radius: 9px; font-size: 12px; text-align: left }
-.launcher-menu button:hover { background: var(--space-selected) }
+.launcher-menu button:hover { text-decoration: underline; text-underline-offset: 3px }
 .launcher-menu kbd { font-size: 9px; color: var(--space-muted) }
 .menu-separator { height: 1px; background: #ffffff14; margin: 5px 7px }
 
@@ -165,8 +214,12 @@ html[data-reduced-motion=true] *,html[data-reduced-motion=true] *:before,html[da
 }
 @media(max-width:420px) {
     .launcher-inner { padding: 16px 11px 0 }.launcher-header { gap: 6px }.launcher-header h1 { display: none }.launcher-search { padding: 0 12px }.launcher-search input { font-size: 12px }
-    .launcher-filters { width: 100%; justify-content: space-between; gap: 0 }.launcher-filters button { padding: 6px 9px; font-size: 11px }.launcher-grid,html[data-icon-size] .launcher-grid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px 3px }
+    .launcher-navigation .launcher-filters { width: 100%; justify-content: space-between; gap: 0 }.launcher-filters button { padding: 6px 9px; font-size: 11px }.launcher-grid,html[data-icon-size] .launcher-grid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px 3px }
     html[data-icon-size=large] { --icon-side: 64px; --icon-image: 42px }.launcher-file .file-name { font-size: 11px }.launcher-preview { inset: 7px }#previewOpen { font-size: 11px; padding: 6px }.preview-content { padding: 15px }
 }
 @media(pointer:coarse) { .pin-button { opacity: 1; width: 28px; height: 28px }.icon-button { width: 36px; height: 36px } }
 @media(prefers-reduced-motion:reduce) { *,*:before,*:after { animation: none !important; transition: none !important } }
+@media(forced-colors:active) {
+    .launcher-card[data-selected=true],.launcher-filters [aria-pressed=true] { outline: 1px solid Highlight; outline-offset: -2px }
+    .launcher-file .file-name[data-seam] > span { background: Canvas; color: CanvasText }
+}

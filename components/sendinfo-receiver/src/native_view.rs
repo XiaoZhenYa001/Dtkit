@@ -124,6 +124,10 @@ pub struct View {
     invite: String,
     invite_expiry: i64,
     pending: bool,
+    approving: bool,
+    record_selected_by_user: bool,
+    sending: Option<(u16, String)>,
+    changing_outbox: bool,
     pub next_refresh: Instant,
     picker: Option<std::process::Child>,
     picker_reply: Option<tokio::sync::oneshot::Sender<std::result::Result<Option<String>, String>>>,
@@ -163,6 +167,10 @@ impl View {
             invite: String::new(),
             invite_expiry: 0,
             pending: false,
+            approving: false,
+            record_selected_by_user: false,
+            sending: None,
+            changing_outbox: false,
             next_refresh: Instant::now(),
             picker: None,
             picker_reply: None,
@@ -308,7 +316,9 @@ impl View {
         )?;
         view.add(413, 4, "BUTTON", "重试选中任务", 0)?;
         view.add(414, 4, "BUTTON", "取消选中任务", 0)?;
-        view.enable(105, false);
+        for id in [105, 108, 109, 112, 413, 414] {
+            view.enable(id, false);
+        }
         view.fonts();
         view.layout();
         view.show_page(1);
@@ -573,9 +583,9 @@ impl View {
     }
     pub fn command(&mut self, id: u16, code: u16) {
         if id == 111 && code == LBN_SELCHANGE as u16 {
-            let i = self.send(111, LB_GETCURSEL, 0, 0);
-            if i >= 0 {
-                let p = &self.snapshot["peers"][i as usize];
+            let peer = self.selected(111, "peers");
+            self.enable(112, peer.is_some());
+            if let Some(p) = peer {
                 self.set(
                     4,
                     &format!(
@@ -589,8 +599,7 @@ impl View {
             return;
         }
         if id == 401 && code == LBN_SELCHANGE as u16 {
-            let count = self.send(401, LB_GETSELCOUNT, 0, 0).max(0);
-            self.set(409, &format!("已选择 {count} 台设备 · 分别确认送达"));
+            self.show_target_count();
             return;
         }
         if id == 411 && code == LBN_SELCHANGE as u16 {
@@ -598,6 +607,7 @@ impl View {
             return;
         }
         if id == 201 && code == LBN_SELCHANGE as u16 {
+            self.record_selected_by_user = self.selected(201, "records").is_some();
             self.detail();
             return;
         }
@@ -616,17 +626,20 @@ impl View {
                         .unwrap_or_else(|e| e.to_string()),
                 );
             }
-            108 | 109 => self.request(
-                "approve",
-                json!({"requestId":self.snapshot["pending"]["requestId"],"accept":id==108}),
-            ),
+            108 | 109 => {
+                let request_id = &self.snapshot["pending"]["requestId"];
+                if self.approving || request_id.is_null() {
+                    return;
+                }
+                let body = json!({"requestId":request_id,"accept":id==108});
+                self.approving = true;
+                self.enable(108, false);
+                self.enable(109, false);
+                self.request("approve", body);
+            }
             112 => {
-                let index = self.send(111, LB_GETCURSEL, 0, 0);
-                if index >= 0 {
-                    self.request(
-                        "revoke",
-                        json!({"deviceId":self.snapshot["peers"][index as usize]["id"]}),
-                    );
+                if let Some(peer) = self.selected(111, "peers") {
+                    self.request("revoke", json!({"deviceId":peer["id"]}));
                 }
             }
             302 | 312 => self.pick_folder(if id == 302 { 301 } else { 311 }, None),
@@ -639,6 +652,9 @@ impl View {
             322 => self.request("stop", json!({})),
             406 => self.pick_folder(405, None),
             407 | 408 => {
+                if self.sending.is_some() {
+                    return;
+                }
                 let targets: Vec<_> = self.snapshot["peers"]
                     .as_array()
                     .into_iter()
@@ -651,36 +667,64 @@ impl View {
                     self.set(4, "请先选择接收设备。");
                     return;
                 }
+                let field = if id == 407 { 403 } else { 405 };
+                let draft = self.get(field);
+                if draft.trim().is_empty() {
+                    self.set(
+                        4,
+                        if field == 403 {
+                            "请输入要发送的文字。"
+                        } else {
+                            "请选择要发送的文件。"
+                        },
+                    );
+                    return;
+                }
+                let body = if field == 403 {
+                    json!({"targets":targets,"body":draft})
+                } else {
+                    json!({"targets":targets,"filePath":draft.trim()})
+                };
+                self.sending = Some((field, draft));
                 self.enable(407, false);
                 self.enable(408, false);
                 self.set(4, "正在准备发送任务…");
-                self.request(
-                    "send",
-                    if id == 407 {
-                        json!({"targets":targets,"body":self.get(403)})
-                    } else {
-                        json!({"targets":targets,"filePath":self.get(405).trim()})
-                    },
-                );
+                self.request("send", body);
             }
             413 | 414 => {
-                let index = self.send(411, LB_GETCURSEL, 0, 0);
-                if index >= 0 {
-                    let item = &self.snapshot["outbox"][index as usize];
-                    self.request("outbox-change",json!({"id":item["id"],"target":item["target"],"action":if id==413 {"retry"}else{"cancel"}}));
+                let Some(item) = self.selected(411, "outbox") else {
+                    return;
+                };
+                let status = string(item, "status");
+                if self.changing_outbox || !(status == "failed" || id == 414 && status == "queued")
+                {
+                    return;
                 }
+                let body = json!({"id":item["id"],"target":item["target"],"action":if id==413 {"retry"}else{"cancel"}});
+                self.changing_outbox = true;
+                self.outgoing_detail();
+                self.request("outbox-change", body);
             }
             _ => {}
         }
     }
-    fn list(&self, id: u16, items: impl Iterator<Item = String>) {
-        let selected = self.send(id, LB_GETCURSEL, 0, 0);
+    fn selected(&self, id: u16, collection: &str) -> Option<&Value> {
+        let index = usize::try_from(self.send(id, LB_GETCURSEL, 0, 0)).ok()?;
+        self.snapshot[collection].get(index)
+    }
+    fn show_target_count(&self) {
+        let count = self.send(401, LB_GETSELCOUNT, 0, 0).max(0);
+        self.set(409, &format!("已选择 {count} 台设备 · 分别确认送达"));
+    }
+    fn list(&self, id: u16, items: impl Iterator<Item = String>, selected: Option<usize>) {
         self.send(id, WM_SETREDRAW, 0, 0);
         self.send(id, LB_RESETCONTENT, 0, 0);
         for item in items {
             self.send(id, LB_ADDSTRING, 0, wide(&item).as_ptr() as isize);
         }
-        self.send(id, LB_SETCURSEL, selected.max(0) as usize, 0);
+        if let Some(index) = selected {
+            self.send(id, LB_SETCURSEL, index, 0);
+        }
         self.fit_list(id);
         self.send(id, WM_SETREDRAW, 1, 0);
         unsafe {
@@ -782,12 +826,27 @@ impl View {
         }
     }
     fn outgoing_detail(&self) {
-        let index = self.send(411, LB_GETCURSEL, 0, 0);
-        if index < 0 {
-            self.set(412, "尚无发送任务");
+        let item = self.selected(411, "outbox");
+        let status = item.map_or("", |item| string(item, "status"));
+        self.enable(413, !self.changing_outbox && status == "failed");
+        self.enable(
+            414,
+            !self.changing_outbox && matches!(status, "queued" | "failed"),
+        );
+        let Some(item) = item else {
+            self.set(
+                412,
+                if self.snapshot["outbox"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+                {
+                    "请选择发送任务查看详情"
+                } else {
+                    "尚无发送任务"
+                },
+            );
             return;
-        }
-        let item = &self.snapshot["outbox"][index as usize];
+        };
         self.set(
             412,
             &format!(
@@ -801,12 +860,10 @@ impl View {
         );
     }
     fn detail(&self) {
-        let index = self.send(201, LB_GETCURSEL, 0, 0);
-        if index < 0 {
+        let Some(item) = self.selected(201, "records") else {
             self.set(202, "尚无接收记录");
             return;
-        }
-        let item = &self.snapshot["records"][index as usize];
+        };
         let detail = format!(
             "{}  ·  {}\r\n来自：{}\r\n{}\r\n\r\n{}\r\n\r\n{}",
             string(item, "title"),
@@ -819,9 +876,23 @@ impl View {
         self.set(202, &detail.replace('\n', "\r\n").replace("\r\r\n", "\r\n"));
     }
     pub fn reply(&mut self, action: &str, result: std::result::Result<Value, String>) {
+        if action == "approve" {
+            self.approving = false;
+        }
         if action == "send" {
             self.enable(407, true);
             self.enable(408, true);
+            if let Some((field, draft)) = self.sending.take() {
+                if result.is_ok() && self.get(field) == draft {
+                    self.set(field, "");
+                }
+            }
+        }
+        if action == "outbox-change" {
+            self.changing_outbox = false;
+            if result.is_err() {
+                self.outgoing_detail();
+            }
         }
         if action == "status" {
             self.pending = false;
@@ -830,6 +901,9 @@ impl View {
             Ok(value) => value,
             Err(e) => {
                 self.set(4, &e);
+                if action != "status" {
+                    self.next_refresh = Instant::now();
+                }
                 return;
             }
         };
@@ -862,8 +936,8 @@ impl View {
                     ),
                 );
                 let pending = !value["pending"].is_null();
-                self.enable(108, pending);
-                self.enable(109, pending);
+                self.enable(108, pending && !self.approving);
+                self.enable(109, pending && !self.approving);
                 self.set(
                     107,
                     &if pending {
@@ -877,6 +951,8 @@ impl View {
                     },
                 );
                 if value["peers"] != self.snapshot["peers"] {
+                    let paired_selection =
+                        matching_row(&value["peers"], self.selected(111, "peers"), &["id"]);
                     let selected: Vec<_> = self.snapshot["peers"]
                         .as_array()
                         .into_iter()
@@ -912,9 +988,7 @@ impl View {
                                 "{} · {} · {} {}",
                                 string(p, "name"),
                                 &string(p, "id")[..8],
-                                if crate::platform::now() - p["lastSeen"].as_i64().unwrap_or(0)
-                                    < 45000
-                                {
+                                if p["online"] == true {
                                     "最近在线"
                                 } else {
                                     "未连接"
@@ -922,10 +996,23 @@ impl View {
                                 string(p, "error")
                             )
                         }),
+                        paired_selection,
                     );
+                    self.enable(112, paired_selection.is_some());
+                    self.show_target_count();
                 }
                 let changed = value["records"] != self.snapshot["records"];
                 if changed {
+                    let record_selection = if self.record_selected_by_user {
+                        matching_row(
+                            &value["records"],
+                            self.selected(201, "records"),
+                            &["source", "id"],
+                        )
+                    } else {
+                        None
+                    };
+                    self.record_selected_by_user = record_selection.is_some();
                     self.list(
                         201,
                         value["records"].as_array().into_iter().flatten().map(|r| {
@@ -938,20 +1025,10 @@ impl View {
                                     .unwrap_or(string(r, "kind"))
                             )
                         }),
+                        record_selection.or(Some(0)),
                     );
                 }
                 if value["outbox"] != self.snapshot["outbox"] {
-                    let old_index = self.send(411, LB_GETCURSEL, 0, 0);
-                    let selected = if old_index >= 0 {
-                        self.snapshot["outbox"].get(old_index as usize)
-                    } else {
-                        None
-                    };
-                    let next_index = selected.and_then(|old| {
-                        value["outbox"].as_array()?.iter().position(|item| {
-                            item["id"] == old["id"] && item["target"] == old["target"]
-                        })
-                    });
                     self.list(
                         411,
                         value["outbox"].as_array().into_iter().flatten().map(|r| {
@@ -962,10 +1039,12 @@ impl View {
                                 string(r, "name")
                             )
                         }),
+                        matching_row(
+                            &value["outbox"],
+                            self.selected(411, "outbox"),
+                            &["target", "id"],
+                        ),
                     );
-                    if let Some(index) = next_index {
-                        self.send(411, LB_SETCURSEL, index, 0);
-                    }
                 }
                 self.snapshot = value;
                 self.outgoing_detail();
@@ -973,16 +1052,7 @@ impl View {
                     self.detail();
                 }
                 if self.invite_expiry > 0 && crate::platform::now() > self.invite_expiry {
-                    self.invite_expiry = 0;
-                    self.invite.clear();
-                    self.enable(105, false);
-                    self.set(104, "邀请已过期，请重新生成。");
-                    self.clear_qr();
-                    if self.page == 1 {
-                        unsafe {
-                            let _ = ShowWindow(self.control(113), SW_SHOW);
-                        }
-                    }
+                    self.clear_invite("邀请已过期，请重新生成。");
                 }
             }
             "invite" => {
@@ -1012,10 +1082,10 @@ impl View {
                 );
             }
             "approve" => {
-                self.invite.clear();
-                self.invite_expiry = 0;
-                self.set(104, "");
-                self.clear_qr();
+                self.clear_invite("");
+                self.snapshot["pending"] = Value::Null;
+                self.enable(108, false);
+                self.enable(109, false);
                 self.set(4, "配对请求已处理。");
             }
             "send" => self.set(
@@ -1029,6 +1099,18 @@ impl View {
         }
         if action != "status" {
             self.next_refresh = Instant::now();
+        }
+    }
+    fn clear_invite(&mut self, message: &str) {
+        self.invite.clear();
+        self.invite_expiry = 0;
+        self.enable(105, false);
+        self.set(104, message);
+        self.clear_qr();
+        if self.page == 1 {
+            unsafe {
+                let _ = ShowWindow(self.control(113), SW_SHOW);
+            }
         }
     }
     fn clear_qr(&mut self) {
@@ -1080,6 +1162,12 @@ impl View {
         }
         Ok(())
     }
+}
+fn matching_row(rows: &Value, selected: Option<&Value>, keys: &[&str]) -> Option<usize> {
+    let selected = selected?;
+    rows.as_array()?
+        .iter()
+        .position(|row| keys.iter().all(|key| row[key] == selected[key]))
 }
 fn string<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")

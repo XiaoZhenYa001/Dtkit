@@ -1,4 +1,5 @@
 import { createPageId } from './state.js';
+import { invokeCommand, formatIpcError, isTauriRuntime } from './ipc.js';
 import { mountShortcutBinding } from './shortcutBindingControl.js';
 import { showToast } from './utils.js';
 import '../css/tool-pages.css';
@@ -10,6 +11,8 @@ export { readToolWorkspace } from './toolWorkspace.js';
 export function createToolPageHost({ contentArea, getTool, appState, onNewPage, onRename }) {
     const frames = new Map();
     const retainedFrames = 8;
+    const hostController = new AbortController();
+    const { signal } = hostController;
     let visit = 0;
     let trimming = false;
     let currentId = null;
@@ -48,7 +51,7 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
         glyph.setAttribute('aria-hidden', 'true');
         const text = document.createElement('span'); text.textContent = label;
         button.append(glyph, text); actions.append(button);
-        button.addEventListener('click', () => setPanelOpen(false));
+        button.addEventListener('click', () => setPanelOpen(false), { signal });
         return button;
     };
     const newPage = createButton('新建同类页面', 'data-tool-page-new', 'ri-add-line');
@@ -75,7 +78,7 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
             button.append(glyph, label); toolActions.append(button);
             button.addEventListener('click', () => {
                 setPanelOpen(false);
-                Promise.resolve(runtime.runPageAction(action.id)).catch(error => showToast(`操作失败：${error}`, 'error'));
+                Promise.resolve(runtime.runPageAction(action.id)).catch(error => showToast(`操作失败：${formatIpcError(error)}`, 'error'));
             });
         }
         toolSection.append(toolActions);
@@ -90,39 +93,39 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
             toolbar.querySelector('.tool-page-actions button:not(:disabled), .shortcut-binding__record:not(:disabled), button')?.focus();
         } else if (restoreFocus && !toggle.hidden) toggle.focus();
     }
-    toggle.addEventListener('click', () => setPanelOpen(toolbar.hidden));
-    close.addEventListener('click', () => setPanelOpen(false));
+    toggle.addEventListener('click', () => setPanelOpen(toolbar.hidden), { signal });
+    close.addEventListener('click', () => setPanelOpen(false), { signal });
     const dismissOnEscape = event => {
         if (event.key !== 'Escape' || toolbar.hidden) return;
         event.preventDefault(); setPanelOpen(false);
     };
-    document.addEventListener('keydown', dismissOnEscape);
+    document.addEventListener('keydown', dismissOnEscape, { signal });
     document.addEventListener('pointerdown', event => {
         if (!toolbar.hidden && !toolbar.contains(event.target) && !toggle.contains(event.target)) setPanelOpen(false, false);
-    });
+    }, { signal });
     document.addEventListener('focusin', event => {
         if (!toolbar.hidden && !toolbar.contains(event.target) && !toggle.contains(event.target)) setPanelOpen(false, false);
-    });
-    const native = Boolean(window.__TAURI__?.core?.invoke);
+    }, { signal });
+    const native = isTauriRuntime();
     [windowButton, launcherButton, sleepButton].forEach(button => { button.disabled = !native; });
-    newPage.addEventListener('click', () => { const entry = frames.get(currentId); if (entry) onNewPage(entry.toolId); });
-    rename.addEventListener('click', () => onRename?.());
+    newPage.addEventListener('click', () => { const entry = frames.get(currentId); if (entry) onNewPage(entry.toolId); }, { signal });
+    rename.addEventListener('click', () => onRename?.(), { signal });
     windowButton.addEventListener('click', async () => {
         const entry = frames.get(currentId); if (!entry) return;
-        try { await window.__TAURI__.core.invoke('open_quick_host', { target: { kind: 'tool', toolId: entry.toolId } }); }
-        catch (error) { showToast(`打开独立窗口失败：${error}`, 'error'); }
-    });
+        try { await invokeCommand('open_quick_host', { target: { kind: 'tool', toolId: entry.toolId } }, { required: true }); }
+        catch (error) { showToast(`打开独立窗口失败：${formatIpcError(error)}`, 'error'); }
+    }, { signal });
     launcherButton.title = '创建桌面快捷方式，下次只启动这个工具';
     launcherButton.addEventListener('click', async () => {
         const entry = frames.get(currentId); if (!entry || launcherButton.disabled) return;
         launcherButton.disabled = true;
         try {
-            const path = await window.__TAURI__.core.invoke('create_tool_launcher', { toolId: entry.toolId });
+            const path = await invokeCommand('create_tool_launcher', { toolId: entry.toolId }, { required: true });
             showToast(`已创建工具启动入口：${path}`);
-        } catch (error) { showToast(`创建启动入口失败：${error}`, 'error'); }
+        } catch (error) { showToast(`创建启动入口失败：${formatIpcError(error)}`, 'error'); }
         finally { launcherButton.disabled = false; }
-    });
-    sleepButton.addEventListener('click', () => window.__TAURI__.core.invoke('sleep_main_window').catch(error => showToast(`休眠失败：${error}`, 'error')));
+    }, { signal });
+    sleepButton.addEventListener('click', () => invokeCommand('sleep_main_window', {}, { required: true }).catch(error => showToast(`休眠失败：${formatIpcError(error)}`, 'error')), { signal });
 
     function lifecycle(entry, suspended) {
         entry.suspended = suspended;
@@ -130,13 +133,21 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
         if (runtime) runtime.setSuspended(suspended);
         else entry.frame.contentWindow?.postMessage({ type: 'dtkit-tool-page-lifecycle', instanceId: entry.instanceId, suspended }, location.origin);
     }
-    function hide() {
-        setPanelOpen(false, false); toggle.hidden = true;
-        for (const entry of frames.values()) { lifecycle(entry, true); entry.frame.hidden = true; entry.loading.element.hidden = true; }
-        container.classList.remove('view--active');
-        contentArea.classList.remove('content-area--tool-page');
-        currentId = null;
-        shortcutDisposer?.(); shortcutDisposer = null;
+    function hide(keepInstanceId = null) {
+        setPanelOpen(false, false);
+        if (!keepInstanceId) toggle.hidden = true;
+        for (const entry of frames.values()) {
+            if (keepInstanceId && entry.instanceId === keepInstanceId) continue;
+            lifecycle(entry, true);
+            entry.frame.hidden = true;
+            entry.loading.element.hidden = true;
+        }
+        if (!keepInstanceId) {
+            container.classList.remove('view--active');
+            contentArea.classList.remove('content-area--tool-page');
+            currentId = null;
+            shortcutDisposer?.(); shortcutDisposer = null;
+        }
     }
     function show(tab) {
         const tool = getTool(tab.toolId);
@@ -154,27 +165,37 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
             const url = new URL('tool-page.html', location.href);
             url.searchParams.set('toolId', tab.toolId); url.searchParams.set('instanceId', tab.instanceId);
             frame.src = url.href;
+            let loadController = null;
             frame.addEventListener('load', () => {
-                frame.contentDocument?.addEventListener('pointerdown', () => setPanelOpen(false, false));
-                frame.contentDocument?.addEventListener('keydown', dismissOnEscape);
-            });
+                loadController?.abort();
+                loadController = new AbortController();
+                const frameSignal = loadController.signal;
+                frame.contentDocument?.addEventListener('pointerdown', () => setPanelOpen(false, false), { signal: frameSignal });
+                frame.contentDocument?.addEventListener('keydown', dismissOnEscape, { signal: frameSignal });
+            }, { signal });
             const loading = createToolLoading({ toolId: tool.id, name: tool.name, icon: tool.icon, retry: () => {
                 entry.ready = false; frame.inert = true; frame.src = url.href;
                 if (entry.instanceId === currentId) container.setAttribute('aria-busy', 'true');
             } });
-            entry = { frame, loading, ready: false, toolId: tab.toolId, instanceId: tab.instanceId, suspended: true };
+            entry = {
+                frame, loading, ready: false, toolId: tab.toolId, instanceId: tab.instanceId, suspended: true,
+                cleanupLoadListeners: () => { loadController?.abort(); loadController = null; }
+            };
             frames.set(tab.instanceId, entry); container.append(frame, loading.element);
         }
+        const sameInstance = currentId === tab.instanceId;
         entry.lastUsed = ++visit;
         currentId = tab.instanceId;
         toolbarTitle.textContent = `${tool.name} · 页面工具`;
         toggle.hidden = false;
-        shortcutDisposer?.(); shortcutDisposer = null;
-        shortcut.replaceChildren();
-        if (tool.surface !== 'internal') shortcutDisposer = mountShortcutBinding(shortcut, {
-            label: tool.name, icon: tool.icon, compact: true, target: { kind: 'tool', toolId: tool.id }
-        });
-        shortcut.hidden = tool.surface === 'internal';
+        if (!sameInstance || !shortcut.childElementCount) {
+            shortcutDisposer?.(); shortcutDisposer = null;
+            shortcut.replaceChildren();
+            if (tool.surface !== 'internal') shortcutDisposer = mountShortcutBinding(shortcut, {
+                label: tool.name, icon: tool.icon, compact: true, target: { kind: 'tool', toolId: tool.id }
+            });
+            shortcut.hidden = tool.surface === 'internal';
+        }
         container.classList.add('view--active'); contentArea.classList.add('content-area--tool-page');
         for (const other of frames.values()) {
             if (other === entry) continue;
@@ -203,10 +224,19 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
                 if (entry.instanceId === currentId || frames.get(entry.instanceId) !== entry) continue;
                 const snapshot = runtime.snapshot();
                 if (!snapshot.canRelease) continue;
+                const hadSnapshot = snapshots.has(entry.instanceId);
+                const previousSnapshot = snapshots.get(entry.instanceId);
                 snapshots.set(entry.instanceId, snapshot);
-                // Persist synchronously before destroying this DOM. Quota/write failure retains it.
-                writeJournal();
+                try {
+                    // Persist synchronously before destroying this DOM. Quota/write failure rolls back snapshot.
+                    writeJournal();
+                } catch (error) {
+                    if (hadSnapshot) snapshots.set(entry.instanceId, previousSnapshot);
+                    else snapshots.delete(entry.instanceId);
+                    throw error;
+                }
                 frames.delete(entry.instanceId);
+                entry.cleanupLoadListeners?.();
                 const disposing = runtime.dispose();
                 entry.frame.remove(); entry.loading.dispose();
                 await disposing;
@@ -214,14 +244,15 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
         } catch (error) { console.warn('旧页面暂未释放，内容仍保留', error); }
         finally { trimming = false; }
     }
-    async function remove(id) {
+    async function remove(id, { skipPersist = false } = {}) {
         const entry = frames.get(id); if (!entry) return;
         frames.delete(id); snapshots.delete(id); entry.frame.hidden = true;
+        entry.cleanupLoadListeners?.();
         try { await entry.frame.contentWindow?.__DTKIT_TOOL_PAGE__?.dispose(); }
         finally {
             entry.frame.remove();
             entry.loading.dispose();
-            persist().catch(error => console.error('工具页面记录保存失败', error));
+            if (!skipPersist) persist().catch(error => console.error('工具页面记录保存失败', error));
         }
     }
     async function prepareCloseTab(tabId) {
@@ -232,7 +263,7 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
             for (const id of ids) await frames.get(id)?.frame.contentWindow?.__DTKIT_TOOL_PAGE__?.flush();
             return true;
         } catch (error) {
-            showToast(`页面保存失败，已保留编辑内容：${error}`, 'error'); return false;
+            showToast(`页面保存失败，已保留编辑内容：${formatIpcError(error)}`, 'error'); return false;
         }
     }
     function prune(excludeTabId = null) {
@@ -242,8 +273,22 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
             for (const item of tab.history) if (validId(item.instanceId) && getTool(item.toolId)?.enabled !== false) referenced.add(item.instanceId);
             if (validId(tab.instanceId) && getTool(tab.toolId)?.enabled !== false) referenced.add(tab.instanceId);
         }
-        for (const id of frames.keys()) if (!referenced.has(id)) remove(id).catch(error => console.error('工具页面关闭失败', error));
-        for (const id of snapshots.keys()) if (!referenced.has(id)) snapshots.delete(id);
+        const removals = [];
+        for (const id of [...frames.keys()]) {
+            if (!referenced.has(id)) removals.push(remove(id, { skipPersist: true }));
+        }
+        let snapshotPruned = false;
+        for (const id of [...snapshots.keys()]) {
+            if (!referenced.has(id)) {
+                snapshots.delete(id);
+                snapshotPruned = true;
+            }
+        }
+        if (removals.length) {
+            Promise.allSettled(removals).then(() => persist().catch(error => console.error('工具页面记录保存失败', error)));
+        } else if (snapshotPruned) {
+            persist().catch(error => console.error('工具页面记录保存失败', error));
+        }
     }
     async function persist({ prepareSleep = false } = {}) {
         let canRelease = true;
@@ -273,18 +318,31 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
         if (entry.instanceId === currentId) renderToolSection();
         trimFrames();
     };
-    window.addEventListener('message', receive);
+    window.addEventListener('message', receive, { signal });
     window.addEventListener('dtkit:power-state', event => {
         powerSuspended = Boolean(event.detail?.suspended);
         for (const entry of frames.values()) { lifecycle(entry, entry.instanceId !== currentId || powerSuspended); entry.loading.element.dataset.paused = String(powerSuspended); }
-    });
+    }, { signal });
     window.addEventListener('dtkit:alarm-sync-status', event => {
         for (const entry of frames.values()) entry.frame.contentWindow?.postMessage({
             type: 'dtkit-tool-page-event', name: 'dtkit:alarm-sync-status', detail: event.detail, instanceId: entry.instanceId
         }, location.origin);
-    });
-    window.addEventListener('pagehide', () => { persist().catch(error => console.error('工具页面保存失败', error)); });
-    const host = { show, hide, prune, persist, prepareCloseTab, restore(pages) { snapshots = pages || new Map(); }, snapshotFor: id => snapshots.get(id) };
+    }, { signal });
+    window.addEventListener('pagehide', () => { persist().catch(error => console.error('工具页面保存失败', error)); }, { signal });
+    function dispose() {
+        hostController.abort();
+        shortcutDisposer?.(); shortcutDisposer = null;
+        for (const entry of frames.values()) {
+            entry.cleanupLoadListeners?.();
+            entry.frame.contentWindow?.__DTKIT_TOOL_PAGE__?.dispose?.();
+            entry.frame.remove();
+            entry.loading.dispose();
+        }
+        frames.clear();
+        toggle.remove();
+        toolbar.remove();
+    }
+    const host = { show, hide, prune, persist, prepareCloseTab, dispose, restore(pages) { snapshots = pages || new Map(); }, snapshotFor: id => snapshots.get(id) };
     window.__DTKIT_TOOL_WORKSPACE__ = host;
     return host;
 }

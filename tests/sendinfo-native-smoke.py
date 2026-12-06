@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
+import socket
 import ssl
 import subprocess
 import sys
@@ -66,23 +67,28 @@ class Receiver:
         assert response.status == expected, (path, response.status, data[:400])
         return json.loads(data)
 
-    def pair(self):
-        invitation = json.loads(self.admin('invite', {'endpoint': f'https://127.0.0.1:{self.port}'})['invitation'])
-        key = ec.generate_private_key(ec.SECP256R1())
+    def pair(self, key=None, *, name='Smoke 手机 <script>', invitation=None):
+        if invitation is None:
+            invitation = json.loads(self.admin('invite', {'endpoint': f'https://127.0.0.1:{self.port}'})['invitation'])
+        if key is None:
+            key = ec.generate_private_key(ec.SECP256R1())
         public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         self.phone = hashlib.sha256(public).hexdigest()
         request_id = str(uuid.uuid4())
         signed = f"sendinfo-pair-v1\n{request_id}\n{invitation['deviceId']}\n{invitation['token']}".encode()
-        body = {'version': 1, 'requestId': request_id, 'deviceId': self.phone, 'name': 'Smoke 手机 <script>', 'publicKey': base64.b64encode(public).decode(), 'token': invitation['token'], 'signature': base64.b64encode(key.sign(signed, ec.ECDSA(hashes.SHA256()))).decode()}
+        body = {'version': 1, 'requestId': request_id, 'deviceId': self.phone, 'name': name, 'publicKey': base64.b64encode(public).decode(), 'token': invitation['token'], 'signature': base64.b64encode(key.sign(signed, ec.ECDSA(hashes.SHA256()))).decode()}
         bad = dict(body, signature=base64.b64encode(b'invalid').decode())
         self.request('/v1/pair', bad, expected=400, auth=False)
         assert self.request('/v1/pair', body, auth=False)['status'] == 'pending'
         pending = self.admin('status')['pending']; assert pending['deviceId'] == self.phone
         self.admin('approve', {'requestId': request_id, 'accept': True})
+        self.admin('approve', {'requestId': request_id, 'accept': True})
+        self.admin('approve', {'requestId': request_id, 'accept': False}, expected=409)
         result = self.request('/v1/pair/status', {'requestId': request_id, 'deviceId': self.phone, 'token': invitation['token']}, auth=False)
         self.access = result['accessToken']
         assert result['status'] == 'paired'
         self.request('/v1/pair/status', {'requestId': str(uuid.uuid4()), 'deviceId': self.phone, 'token': invitation['token']}, auth=False, expected=403)
+        return key
 
     def message(self, kind='text', **overrides):
         now = int(time.time() * 1000)
@@ -96,7 +102,25 @@ class Receiver:
                 except subprocess.TimeoutExpired: self.process.kill(); self.process.wait()
 
 
+def check_startup_error(exe):
+    with tempfile.TemporaryDirectory(prefix='dtkit-sendinfo-port-') as tmp, socket.socket() as held:
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        held.bind(('127.0.0.1', 0))
+        held.listen()
+        result = subprocess.run(
+            [str(exe), '--open', '--data-dir', tmp, '--bind', '127.0.0.1',
+             '--port', str(held.getsockname()[1])],
+            capture_output=True, text=True, encoding='utf-8', timeout=20,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        assert result.returncode != 0
+        diagnostic = (Path(tmp) / 'last-error.txt').read_text(encoding='utf-8')
+        assert '无法监听接收端口' in diagnostic, diagnostic
+        assert diagnostic in result.stderr, (diagnostic, result.stderr)
+
+
 def run(exe, ui):
+    check_startup_error(exe)
     artifacts = ROOT / 'tests' / 'artifacts' / 'sendinfo'
     artifacts.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='dtkit-sendinfo-') as tmp:

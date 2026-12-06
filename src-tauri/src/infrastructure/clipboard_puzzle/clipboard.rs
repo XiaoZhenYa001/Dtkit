@@ -593,8 +593,7 @@ mod win {
         let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         write(vec![(13, bytes)])
     }
-    pub(super) fn write_png(bytes: &[u8]) -> Result<(), String> {
-        let image = super::super::repository::validate_png(bytes)?.to_rgba8();
+    pub(super) fn write_png_with_rgba(bytes: &[u8], image: &image::RgbaImage) -> Result<(), String> {
         let (w, h) = image.dimensions();
         let mut dib = vec![0; 124 + w as usize * h as usize * 4];
         dib[0..4].copy_from_slice(&124_u32.to_le_bytes());
@@ -616,6 +615,10 @@ mod win {
             out.copy_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
         write(vec![(format("PNG"), bytes.to_vec()), (17, dib)])
+    }
+    pub(super) fn write_png(bytes: &[u8]) -> Result<(), String> {
+        let image = super::super::repository::validate_png(bytes)?.to_rgba8();
+        write_png_with_rgba(bytes, &image)
     }
 
     struct Context {
@@ -882,6 +885,17 @@ pub(crate) fn read(ignore_own: bool) -> Result<Capture, String> {
 pub(crate) fn request_stop(hwnd: &AtomicUsize) {
     #[cfg(windows)]
     win::stop(hwnd.load(Ordering::Acquire));
+}
+pub(crate) fn write_png_with_rgba(bytes: &[u8], image: &image::RgbaImage) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::write_png_with_rgba(bytes, image)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (bytes, image);
+        Err("剪贴板输出目前仅支持 Windows".into())
+    }
 }
 pub(crate) fn write_png(bytes: &[u8]) -> Result<(), String> {
     #[cfg(windows)]

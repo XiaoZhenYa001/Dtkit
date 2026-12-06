@@ -9,6 +9,11 @@
 </head>
 <body>
     <canvas id="regionCanvas" aria-label="拖动选择截图区域"></canvas>
+    <canvas id="regionAnnotCanvas" aria-hidden="true"></canvas>
+
+    <div id="regionSnapGuide" class="region-snap-guide" hidden aria-hidden="true">
+        <span id="regionSnapLabel" class="region-snap-label"></span>
+    </div>
 
     <div id="regionSelection" class="region-selection" data-state="idle" hidden aria-hidden="true">
         <button class="region-handle is-nw" data-handle="nw" aria-label="调整左上角"></button>
@@ -21,16 +26,34 @@
         <button class="region-handle is-w" data-handle="w" aria-label="调整左边缘"></button>
     </div>
 
+    <div id="regionDragBadge" class="region-drag-badge" hidden aria-hidden="true">0 × 0</div>
+
+    <aside id="regionLoupe" class="region-loupe" hidden aria-hidden="true">
+        <div class="region-loupe__frame">
+            <canvas id="regionLoupeCanvas" width="132" height="132"></canvas>
+            <span class="region-loupe__crosshair"></span>
+        </div>
+        <div class="region-loupe__meta">
+            <span id="regionLoupeCoords" class="region-loupe__coords">0, 0</span>
+            <span class="region-loupe__color">
+                <i id="regionLoupeSwatch" class="region-loupe__swatch"></i>
+                <code id="regionLoupeHex">#000000</code>
+            </span>
+            <small class="region-loupe__tip">按 C 复制色值 · Alt 自由框选</small>
+        </div>
+    </aside>
+
     <section id="regionTopbar" class="region-topbar" hidden aria-label="选区属性">
         <output id="regionSize">0 × 0</output>
+        <span class="region-divider region-edit-tools" aria-hidden="true"></span>
         <label class="region-radius-control" title="设置截图圆角">
             <span>圆角</span>
             <input id="regionRadius" type="range" min="0" max="48" value="0">
             <output id="regionRadiusValue">0</output>
         </label>
-        <label class="region-check">
-            <span>阴影</span>
+        <label class="region-check" title="导出时添加柔和阴影">
             <input id="regionShadow" type="checkbox">
+            <span>阴影</span>
         </label>
     </section>
 
@@ -40,18 +63,19 @@
             <button type="button" data-tool="rect" aria-pressed="false" title="矩形 (R) · Shift 正方形"><i class="ri-checkbox-blank-line"></i><span>矩形</span></button>
             <button type="button" data-tool="ellipse" aria-pressed="false" title="椭圆 (E) · Shift 正圆"><i class="ri-circle-line"></i><span>椭圆</span></button>
             <button type="button" data-tool="arrow" aria-pressed="false" title="箭头 (A) · Shift 限制角度"><i class="ri-arrow-right-up-line"></i><span>箭头</span></button>
-            <button type="button" data-tool="line" aria-pressed="false" title="直线 (L)"><i class="ri-subtract-line"></i><span>直线</span></button>
+            <button type="button" data-tool="line" aria-pressed="false" title="直线 (L) · Shift 限制角度"><i class="ri-subtract-line"></i><span>直线</span></button>
             <button type="button" data-tool="pen" aria-pressed="false" title="画笔 (P)"><i class="ri-pencil-line"></i><span>画笔</span></button>
             <button type="button" data-tool="highlight" aria-pressed="false" title="荧光标记 (H)"><i class="ri-mark-pen-line"></i><span>荧光</span></button>
             <button type="button" data-tool="text" aria-pressed="false" title="文字 (T) · Ctrl+Enter 确认"><i class="ri-text"></i><span>文字</span></button>
-            <button type="button" data-tool="step" aria-pressed="false" title="步骤编号 (N)"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 9 2-1v8m-2 0h4"/></svg><span>编号</span></button>
+            <button type="button" data-tool="step" aria-pressed="false" title="步骤编号 (N)"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 9 2-1v8m-2 0h4"/></svg><span>编号</span></button>
             <button type="button" data-tool="mosaic" aria-pressed="false" title="马赛克 (M)"><i class="ri-layout-grid-line"></i><span>马赛克</span></button>
-            <button type="button" data-tool="mask" aria-pressed="false" title="实色遮挡 (B)"><svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/></svg><span>遮挡</span></button>
+            <button type="button" data-tool="blur" aria-pressed="false" title="高斯模糊 (U)"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5c-3.8 5.1-6.5 8.1-6.5 11.3a6.5 6.5 0 0 0 13 0c0-3.2-2.7-6.2-6.5-11.3Z"/><path d="M9.5 15.2a2.8 2.8 0 0 0 2.8 2.5"/></svg><span>模糊</span></button>
+            <button type="button" data-tool="mask" aria-pressed="false" title="实色遮挡 (B)"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.2"/></svg><span>遮挡</span></button>
         </div>
         <span class="region-divider region-edit-tools" aria-hidden="true"></span>
-        <label class="region-color region-edit-tools" title="标注颜色"><input id="regionColor" type="color" value="#007aff"><span></span></label>
-        <label class="region-size-control region-edit-tools" title="标注粗细"><input id="regionStrokeSize" type="range" min="2" max="24" value="5"><output id="regionStrokeValue">5</output></label>
-        <button id="regionUndo" class="region-edit-tools" type="button" title="撤销" disabled><i class="ri-arrow-go-back-line"></i><span>撤销</span></button>
+        <label class="region-color region-edit-tools" title="标注颜色"><input id="regionColor" type="color" value="#ef4444"><span></span></label>
+        <label class="region-size-control region-edit-tools" title="标注粗细 ([ / ])"><input id="regionStrokeSize" type="range" min="2" max="24" value="5"><output id="regionStrokeValue">5</output></label>
+        <button id="regionUndo" class="region-edit-tools" type="button" title="撤销 (Ctrl+Z)" disabled><i class="ri-arrow-go-back-line"></i><span>撤销</span></button>
         <button id="regionRedo" class="region-edit-tools" type="button" title="重做 (Ctrl+Shift+Z)" disabled><i class="ri-arrow-go-forward-line"></i><span>重做</span></button>
         <div id="regionLongControl" class="region-long">
             <button id="regionLong" type="button" aria-haspopup="true" aria-expanded="false" title="将当前选区作为长截图范围"><i class="ri-layout-row-line"></i><span>长截图</span><i class="ri-arrow-down-s-line region-menu-chevron"></i></button>
@@ -66,16 +90,20 @@
             </div>
         </div>
         <span class="region-divider" aria-hidden="true"></span>
-        <button id="regionCancel" type="button" class="is-danger" title="取消截图"><i class="ri-close-line"></i><span>取消</span></button>
-        <button id="regionConfirm" type="button" class="is-confirm" title="完成截图"><i class="ri-check-line"></i><span>完成</span></button>
+        <button id="regionQuickPin" class="region-edit-tools is-quick" type="button" title="将选区钉在桌面置顶悬浮 (F3)"><i class="ri-pushpin-line"></i><span>贴图</span></button>
+        <button id="regionQuickCopy" class="region-edit-tools is-quick" type="button" title="直接复制到剪贴板 (Ctrl+C)"><i class="ri-file-copy-line"></i><span>复制</span></button>
+        <button id="regionQuickSave" class="region-edit-tools is-quick" type="button" title="直接保存为 PNG (Ctrl+S)"><i class="ri-save-3-line"></i><span>保存</span></button>
+        <button id="regionCancel" type="button" class="is-danger" title="取消截图 (Esc)"><i class="ri-close-line"></i><span>取消</span></button>
+        <button id="regionConfirm" type="button" class="is-confirm" title="进入标注工作台 (Enter)"><i class="ri-check-line"></i><span>完成</span></button>
     </nav>
 
     <textarea id="regionInlineText" class="region-inline-text" rows="1" maxlength="300" hidden aria-label="输入文字标注" spellcheck="false"></textarea>
     <div id="regionBrushCursor" class="region-brush-cursor" hidden aria-hidden="true"></div>
+    <div id="regionToast" class="region-toast" role="status" aria-live="polite" hidden></div>
 
     <div id="regionHint" class="region-hint" aria-hidden="true">
-        <strong>拖动选择截图范围</strong>
-            <span>松开后继续调整 · Ctrl+A 全屏 · Enter 完成 · Esc 取消</span>
+        <strong>单击选中窗口，或拖动框选区域</strong>
+        <span>C 取色 · Alt 跳过吸附 · Ctrl+A 全屏 · 右键重置/取消 · Enter 完成</span>
     </div>
     <div id="regionLoading" class="region-loading">正在准备截图选区…</div>
     <script type="module" src="./screen-region/main.js"></script>

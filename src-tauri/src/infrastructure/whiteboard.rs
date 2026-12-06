@@ -321,201 +321,225 @@ fn history_with_drafts(
 }
 
 #[tauri::command]
-pub(crate) fn list_whiteboards(app: AppHandle) -> Result<Vec<WhiteboardMeta>, String> {
-    let manager = app.state::<WhiteboardEditManager>();
-    let _operation = manager
-        .operations
-        .lock()
-        .map_err(|_| "白板存储状态不可用".to_string())?;
-    let (_, drafts, index) = roots(&app)?;
-    history_with_drafts(read_index(&index)?, &drafts)
+pub(crate) async fn list_whiteboards(app: AppHandle) -> Result<Vec<WhiteboardMeta>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WhiteboardEditManager>();
+        let _operation = manager
+            .operations
+            .lock()
+            .map_err(|_| "白板存储状态不可用".to_string())?;
+        let (_, drafts, index) = roots(&app)?;
+        history_with_drafts(read_index(&index)?, &drafts)
+    })
+    .await
+    .map_err(|error| format!("读取白板列表任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn load_whiteboard(
+pub(crate) async fn load_whiteboard(
     app: AppHandle,
     window: WebviewWindow,
-    manager: tauri::State<'_, WhiteboardEditManager>,
     id: String,
     instance_id: Option<String>,
 ) -> Result<WhiteboardOpenResult, String> {
     safe_id(&id)?;
     let owner = edit_owner(window.label(), instance_id.as_deref())?;
-    let _operation = manager
-        .operations
-        .lock()
-        .map_err(|_| "白板存储状态不可用".to_string())?;
-    let (boards, drafts, index) = roots(&app)?;
-    let formal_meta = read_index(&index)?.into_iter().find(|item| item.id == id);
-    let draft_path = drafts.join(format!("{id}.json"));
-    let draft: Option<Value> = if draft_path.is_file() {
-        Some(
-            serde_json::from_slice(
-                &fs::read(draft_path).map_err(|error| format!("读取恢复草稿失败: {error}"))?,
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WhiteboardEditManager>();
+        let _operation = manager
+            .operations
+            .lock()
+            .map_err(|_| "白板存储状态不可用".to_string())?;
+        let (boards, drafts, index) = roots(&app)?;
+        let formal_meta = read_index(&index)?.into_iter().find(|item| item.id == id);
+        let draft_path = drafts.join(format!("{id}.json"));
+        let draft: Option<Value> = if draft_path.is_file() {
+            Some(
+                serde_json::from_slice(
+                    &fs::read(draft_path).map_err(|error| format!("读取恢复草稿失败: {error}"))?,
+                )
+                .map_err(|error| format!("恢复草稿损坏: {error}"))?,
             )
-            .map_err(|error| format!("恢复草稿损坏: {error}"))?,
-        )
-    } else {
-        None
-    };
-    let is_formal = formal_meta.is_some();
-    let document: Value = if is_formal {
-        serde_json::from_slice(
-            &fs::read(boards.join(&id).join("board.json"))
-                .map_err(|error| format!("读取白板失败: {error}"))?,
-        )
-        .map_err(|error| format!("白板数据损坏: {error}"))?
-    } else {
-        draft
-            .as_ref()
-            .and_then(|value| value.get("document"))
-            .cloned()
-            .ok_or_else(|| "白板不存在".to_string())?
-    };
-    let meta = formal_meta.unwrap_or_else(|| WhiteboardMeta {
-        id: id.clone(),
-        name: clean_name(
+        } else {
+            None
+        };
+        let is_formal = formal_meta.is_some();
+        let document: Value = if is_formal {
+            serde_json::from_slice(
+                &fs::read(boards.join(&id).join("board.json"))
+                    .map_err(|error| format!("读取白板失败: {error}"))?,
+            )
+            .map_err(|error| format!("白板数据损坏: {error}"))?
+        } else {
             draft
                 .as_ref()
-                .and_then(|value| value.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("未命名白板"),
-        ),
-        created_at: 0,
-        updated_at: draft
-            .as_ref()
-            .and_then(|value| value.get("savedAt"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-        has_draft: true,
-    });
-    let editable = manager.acquire(&id, &owner)?;
-    Ok(WhiteboardOpenResult {
-        meta,
-        document,
-        draft,
-        editable,
-        is_formal,
+                .and_then(|value| value.get("document"))
+                .cloned()
+                .ok_or_else(|| "白板不存在".to_string())?
+        };
+        let meta = formal_meta.unwrap_or_else(|| WhiteboardMeta {
+            id: id.clone(),
+            name: clean_name(
+                draft
+                    .as_ref()
+                    .and_then(|value| value.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("未命名白板"),
+            ),
+            created_at: 0,
+            updated_at: draft
+                .as_ref()
+                .and_then(|value| value.get("savedAt"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            has_draft: true,
+        });
+        let editable = manager.acquire(&id, &owner)?;
+        Ok(WhiteboardOpenResult {
+            meta,
+            document,
+            draft,
+            editable,
+            is_formal,
+        })
     })
+    .await
+    .map_err(|error| format!("加载白板任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn save_whiteboard(
+pub(crate) async fn save_whiteboard(
     app: AppHandle,
     window: WebviewWindow,
-    manager: tauri::State<'_, WhiteboardEditManager>,
     request: SaveWhiteboardRequest,
     instance_id: Option<String>,
 ) -> Result<WhiteboardMeta, String> {
-    let _native_work = super::launch::keep_native_work(&app);
     let owner = edit_owner(window.label(), instance_id.as_deref())?;
-    let _operation = manager
-        .operations
-        .lock()
-        .map_err(|_| "白板存储状态不可用".to_string())?;
-    let (boards, drafts, index) = roots(&app)?;
-    let mut items = read_index(&index)?;
-    let id = request
-        .id
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    safe_id(&id)?;
-    if !manager.acquire(&id, &owner)? {
-        return Err("该白板正在另一个窗口编辑；请先接管编辑权".to_string());
-    }
-    let now = Utc::now().timestamp_millis();
-    let created_at = items
-        .iter()
-        .find(|item| item.id == id)
-        .map(|item| item.created_at)
-        .unwrap_or(now);
-    let meta = WhiteboardMeta {
-        id: id.clone(),
-        name: clean_name(&request.name),
-        created_at,
-        updated_at: now,
-        has_draft: false,
-    };
-    let board_root = boards.join(&id);
-    write_board_files(
-        &board_root,
-        &request.document,
-        request.thumbnail_data_url.as_deref(),
-    )?;
-    let _ = fs::remove_file(drafts.join(format!("{id}.json")));
-    items.retain(|item| item.id != id);
-    items.push(meta.clone());
-    write_index(&index, &items)?;
-    Ok(meta)
+    let _native_work = super::launch::keep_native_work(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WhiteboardEditManager>();
+        let _operation = manager
+            .operations
+            .lock()
+            .map_err(|_| "白板存储状态不可用".to_string())?;
+        let (boards, drafts, index) = roots(&app)?;
+        let mut items = read_index(&index)?;
+        let id = request
+            .id
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        safe_id(&id)?;
+        if !manager.acquire(&id, &owner)? {
+            return Err("该白板正在另一个窗口编辑；请先接管编辑权".to_string());
+        }
+        let now = Utc::now().timestamp_millis();
+        let created_at = items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.created_at)
+            .unwrap_or(now);
+        let meta = WhiteboardMeta {
+            id: id.clone(),
+            name: clean_name(&request.name),
+            created_at,
+            updated_at: now,
+            has_draft: false,
+        };
+        let board_root = boards.join(&id);
+        write_board_files(
+            &board_root,
+            &request.document,
+            request.thumbnail_data_url.as_deref(),
+        )?;
+        let _ = fs::remove_file(drafts.join(format!("{id}.json")));
+        items.retain(|item| item.id != id);
+        items.push(meta.clone());
+        write_index(&index, &items)?;
+        Ok(meta)
+    })
+    .await
+    .map_err(|error| format!("保存白板任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn save_whiteboard_draft(
+pub(crate) async fn save_whiteboard_draft(
     app: AppHandle,
     window: WebviewWindow,
-    manager: tauri::State<'_, WhiteboardEditManager>,
     request: SaveDraftRequest,
     instance_id: Option<String>,
 ) -> Result<(), String> {
     safe_id(&request.id)?;
-    let _native_work = super::launch::keep_native_work(&app);
     let owner = edit_owner(window.label(), instance_id.as_deref())?;
-    let _operation = manager
-        .operations
-        .lock()
-        .map_err(|_| "白板存储状态不可用".to_string())?;
-    if !manager.acquire(&request.id, &owner)? {
-        return Err("该白板正在另一个窗口编辑，当前窗口不会覆盖它的草稿".to_string());
-    }
-    let (_, drafts, _) = roots(&app)?;
-    let payload = serde_json::json!({ "name": clean_name(&request.name), "document": request.document, "savedAt": Utc::now().timestamp_millis() });
-    atomic_write(
-        &drafts.join(format!("{}.json", request.id)),
-        &document_bytes(&payload)?,
-    )
+    let _native_work = super::launch::keep_native_work(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WhiteboardEditManager>();
+        let _operation = manager
+            .operations
+            .lock()
+            .map_err(|_| "白板存储状态不可用".to_string())?;
+        if !manager.acquire(&request.id, &owner)? {
+            return Err("该白板正在另一个窗口编辑，当前窗口不会覆盖它的草稿".to_string());
+        }
+        let (_, drafts, _) = roots(&app)?;
+        let payload = serde_json::json!({ "name": clean_name(&request.name), "document": request.document, "savedAt": Utc::now().timestamp_millis() });
+        atomic_write(
+            &drafts.join(format!("{}.json", request.id)),
+            &document_bytes(&payload)?,
+        )
+    })
+    .await
+    .map_err(|error| format!("保存白板草稿任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn discard_whiteboard_draft(
+pub(crate) async fn discard_whiteboard_draft(
     app: AppHandle,
     window: WebviewWindow,
     id: String,
     instance_id: Option<String>,
 ) -> Result<(), String> {
     safe_id(&id)?;
-    let _native_work = super::launch::keep_native_work(&app);
-    let manager = app.state::<WhiteboardEditManager>();
-    let _operation = manager
-        .operations
-        .lock()
-        .map_err(|_| "白板存储状态不可用".to_string())?;
     let owner = edit_owner(window.label(), instance_id.as_deref())?;
-    if !manager.acquire(&id, &owner)? {
-        return Err("该白板正在另一个页面编辑，当前页面不会清理它的草稿".to_string());
-    }
-    let (_, drafts, _) = roots(&app)?;
-    let path = drafts.join(format!("{id}.json"));
-    if path.exists() {
-        fs::remove_file(path).map_err(|error| format!("清理恢复草稿失败: {error}"))?;
-    }
-    Ok(())
+    let _native_work = super::launch::keep_native_work(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WhiteboardEditManager>();
+        let _operation = manager
+            .operations
+            .lock()
+            .map_err(|_| "白板存储状态不可用".to_string())?;
+        if !manager.acquire(&id, &owner)? {
+            return Err("该白板正在另一个页面编辑，当前页面不会清理它的草稿".to_string());
+        }
+        let (_, drafts, _) = roots(&app)?;
+        let path = drafts.join(format!("{id}.json"));
+        if path.exists() {
+            fs::remove_file(path).map_err(|error| format!("清理恢复草稿失败: {error}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("清理白板草稿任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn get_whiteboard_thumbnail(
+pub(crate) async fn get_whiteboard_thumbnail(
     app: AppHandle,
     id: String,
 ) -> Result<Option<String>, String> {
     safe_id(&id)?;
-    let (boards, _, _) = roots(&app)?;
-    let path = boards.join(id).join("thumbnail.png");
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let bytes = fs::read(path).map_err(|error| format!("读取白板缩略图失败: {error}"))?;
-    Ok(Some(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    )))
+    tauri::async_runtime::spawn_blocking(move || {
+        let (boards, _, _) = roots(&app)?;
+        let path = boards.join(id).join("thumbnail.png");
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let bytes = fs::read(path).map_err(|error| format!("读取白板缩略图失败: {error}"))?;
+        Ok(Some(format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )))
+    })
+    .await
+    .map_err(|error| format!("读取白板缩略图任务异常结束: {error}"))?
 }
 
 #[tauri::command]

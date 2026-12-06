@@ -54,6 +54,7 @@ export default defineConfig({
                 timetableWidget: `${projectRoot}src/timetable-widget.html`,
                 colorPicker: `${projectRoot}src/color-pick.html`,
                 screenRegion: `${projectRoot}src/screen-region.html`,
+                screenshotPin: `${projectRoot}src/screenshot-pin.html`,
                 longCaptureBorder: `${projectRoot}src/long-capture-border.html`,
                 desktopOrganizer: `${projectRoot}src/desktop-organizer/index.html`,
                 desktopSpace: `${projectRoot}src/desktop-organizer/space.html`

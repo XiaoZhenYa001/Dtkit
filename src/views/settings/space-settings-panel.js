@@ -11,7 +11,7 @@ export function mountSpaceSettingsPanel(container, { onBack, onOpen }) {
         ${spaceSettingsPreviewMarkup()}
         <p class="space-detail-status" role="status">正在读取空间设置…</p><p class="space-detail-error" role="alert" hidden></p><button class="space-detail-retry" type="button" hidden>重新读取设置</button>
         <fieldset class="space-detail-controls" disabled><legend class="sr-only">桌面空间偏好</legend>
-            <section class="space-detail-group"><h4>外观</h4>${range('glassOpacity','玻璃浓度',40,90,'%','数值越高，底面越明显，背景透出越少。')}${range('blur','高光柔化',12,48,'px','调整玻璃高光与光晕的柔和程度。')}
+            <section class="space-detail-group"><h4>外观</h4>${range('glassOpacity','玻璃浓度',40,90,'%','数值越高，底面越明显，背景透出越少。')}${range('blur','高光柔化',12,48,'px','调整玻璃边缘反光的柔和程度。')}
                 <label class="space-detail-row" for="space-pref-iconSize"><span><strong>图标密度</strong><small>调整空间中的图标大小和网格间距。</small></span><select id="space-pref-iconSize" data-space-pref="iconSize"><option value="small">紧凑</option><option value="medium">标准</option><option value="large">宽松</option></select></label>
             </section>
             <section class="space-detail-group"><h4>窗口</h4>${range('windowWidth','窗口宽度',60,96,'%','示例立即按比例缩放；实际空间在下次呼出时应用。')}${range('windowHeight','窗口高度',45,90,'%','示例立即按比例缩放；实际空间保留任务栏与边距。')}</section>
@@ -26,7 +26,7 @@ export function mountSpaceSettingsPanel(container, { onBack, onOpen }) {
     let ready = false, open = false, pendingSaves = 0, hasSaved = false;
     const dirty = new Set(), versions = new Map(), fieldErrors = new Map();
 
-    mountShortcutBinding(container.querySelector('.space-detail-shortcut'), {
+    const disposeShortcut = mountShortcutBinding(container.querySelector('.space-detail-shortcut'), {
         label: '桌面空间', icon: 'ri-layout-grid-line', compact: false,
         hint: '首次启用默认 Ctrl + Alt + D', target: { kind: 'desktopSpace' }
     });
@@ -81,7 +81,8 @@ export function mountSpaceSettingsPanel(container, { onBack, onOpen }) {
         }
     }
     async function load() {
-        error.hidden = true; retry.hidden = true; controls.disabled = true;
+        error.hidden = true; retry.hidden = true;
+        if (!ready) controls.disabled = true;
         try { await initializeSpaceSettings(); render(getSpaceSettings()); ready = true; controls.disabled = false; saveStatus(); }
         catch (reason) { status.textContent = '暂时无法读取设置'; error.textContent = String(reason); error.hidden = false; retry.hidden = false; }
     }
@@ -113,7 +114,7 @@ export function mountSpaceSettingsPanel(container, { onBack, onOpen }) {
     });
     retry.addEventListener('click', () => void load());
     const disposeSettings = subscribeSpaceSettings(render);
-    window.addEventListener('pagehide', () => { disposeSettings(); demo.destroy(); }, { once: true });
+    window.addEventListener('pagehide', () => { disposeSettings(); disposeShortcut?.(); demo.destroy(); }, { once: true });
     render(getSpaceSettings());
     return {
         async show() {

@@ -24,6 +24,24 @@ pub(crate) enum ShortcutTarget {
     Tool { tool_id: String },
     Palette,
     DesktopSpace,
+    Action { action_id: String },
+}
+
+fn is_supported_action_id(action_id: &str) -> bool {
+    matches!(action_id, "screenshot-region" | "screenshot-long")
+}
+
+fn action_module_id(action_id: &str) -> &'static str {
+    let _ = action_id;
+    "screenshot-annotator"
+}
+
+fn action_display_name(action_id: &str) -> &'static str {
+    match action_id {
+        "screenshot-region" => "区域截图",
+        "screenshot-long" => "长截图",
+        _ => "快捷动作",
+    }
 }
 
 impl ShortcutTarget {
@@ -31,6 +49,7 @@ impl ShortcutTarget {
         match self {
             Self::Tool { tool_id } if is_supported_tool_id(tool_id) => Ok(()),
             Self::Palette | Self::DesktopSpace => Ok(()),
+            Self::Action { action_id } if is_supported_action_id(action_id) => Ok(()),
             _ => Err("快捷键目标无效".to_string()),
         }
     }
@@ -39,7 +58,23 @@ impl ShortcutTarget {
         match self {
             Self::Tool { tool_id } => QuickHostTarget::tool(tool_id.clone()),
             Self::Palette => Ok(QuickHostTarget::palette()),
+            Self::Action { action_id } if action_id == "screenshot-region" => {
+                QuickHostTarget::tool("screenshot-annotator".to_string())
+            }
+            Self::Action { action_id } if action_id == "screenshot-long" => {
+                QuickHostTarget::tool_with_action("screenshot-annotator".to_string(), "long".to_string())
+            }
+            Self::Action { .. } => Err("快捷动作标识无效".to_string()),
             Self::DesktopSpace => Err("桌面空间使用独立窗口".to_string()),
+        }
+    }
+
+    fn target_label(&self) -> String {
+        match self {
+            Self::Palette => "万能命令面板".to_string(),
+            Self::DesktopSpace => "桌面空间".to_string(),
+            Self::Tool { tool_id } => format!("工具（{tool_id}）"),
+            Self::Action { action_id } => action_display_name(action_id).to_string(),
         }
     }
 }
@@ -150,6 +185,7 @@ impl ShortcutRegistry {
         let modules = app.state::<ToolModuleManager>();
         bindings.retain(|binding| match &binding.target {
             ShortcutTarget::Tool { tool_id } => modules.is_enabled(tool_id),
+            ShortcutTarget::Action { action_id } => modules.is_enabled(action_module_id(action_id)),
             ShortcutTarget::Palette | ShortcutTarget::DesktopSpace => true,
         });
         let normalized = normalize_bindings(bindings)?;
@@ -419,7 +455,7 @@ fn with_desktop_space_default(
 }
 
 fn normalize_bindings(bindings: Vec<ShortcutBinding>) -> Result<Vec<ShortcutBinding>, String> {
-    let mut accelerators = HashSet::new();
+    let mut accelerators: HashMap<String, ShortcutTarget> = HashMap::new();
     let mut targets = HashSet::new();
     let mut normalized = Vec::new();
 
@@ -431,9 +467,14 @@ fn normalize_bindings(bindings: Vec<ShortcutBinding>) -> Result<Vec<ShortcutBind
             return Err("系统级快捷键至少需要一个修饰键".to_string());
         }
         binding.accelerator = parsed.to_string();
-        if !accelerators.insert(binding.accelerator.clone()) {
-            return Err(format!("快捷键重复: {}", binding.accelerator));
+        if let Some(existing_target) = accelerators.get(&binding.accelerator) {
+            return Err(format!(
+                "快捷键重复: {} 已被「{}」占用",
+                binding.accelerator,
+                existing_target.target_label()
+            ));
         }
+        accelerators.insert(binding.accelerator.clone(), binding.target.clone());
         if !targets.insert(binding.target.clone()) {
             return Err("同一工具或命令不能绑定多个快捷键".to_string());
         }
@@ -475,10 +516,16 @@ pub(crate) fn handle_shortcut(app: &AppHandle, shortcut: &Shortcut, state: Short
         });
         return;
     }
-    if let ShortcutTarget::Tool { tool_id } = &target {
-        if !app.state::<ToolModuleManager>().is_enabled(tool_id) {
+    match &target {
+        ShortcutTarget::Tool { tool_id } if !app.state::<ToolModuleManager>().is_enabled(tool_id) => {
             return;
         }
+        ShortcutTarget::Action { action_id }
+            if !app.state::<ToolModuleManager>().is_enabled(action_module_id(action_id)) =>
+        {
+            return;
+        }
+        _ => {}
     }
     let quick_target = match target.quick_target() {
         Ok(target) => target,
@@ -512,7 +559,13 @@ pub(crate) async fn upsert_shortcut_binding(
     modules: tauri::State<'_, ToolModuleManager>,
     binding: ShortcutBinding,
 ) -> Result<Vec<ShortcutBindingStatus>, String> {
-    if matches!(&binding.target, ShortcutTarget::Tool { tool_id } if !modules.is_enabled(tool_id)) {
+    if matches!(
+        &binding.target,
+        ShortcutTarget::Tool { tool_id } if !modules.is_enabled(tool_id)
+    ) || matches!(
+        &binding.target,
+        ShortcutTarget::Action { action_id } if !modules.is_enabled(action_module_id(action_id))
+    ) {
         return Err("已停用的工具不能绑定快捷键".into());
     }
     registry.change_target(
@@ -542,6 +595,9 @@ pub(crate) async fn replace_shortcut_bindings(
         matches!(
             &binding.target,
             ShortcutTarget::Tool { tool_id } if !modules.is_enabled(tool_id)
+        ) || matches!(
+            &binding.target,
+            ShortcutTarget::Action { action_id } if !modules.is_enabled(action_module_id(action_id))
         )
     }) {
         return Err("已停用的工具不能绑定快捷键".to_string());
@@ -765,5 +821,49 @@ mod tests {
         let removed = updated_target(&final_bindings, &ShortcutTarget::DesktopSpace, None).unwrap();
         assert_eq!(removed.len(), 2);
         assert!(removed.iter().any(|binding| matches!(&binding.target, ShortcutTarget::Tool { tool_id } if tool_id == "timestamp-converter")));
+    }
+
+    #[test]
+    fn action_targets_validate_and_map_to_screenshot_quick_host() {
+        let region = ShortcutTarget::Action {
+            action_id: "screenshot-region".into(),
+        };
+        let long = ShortcutTarget::Action {
+            action_id: "screenshot-long".into(),
+        };
+        let invalid = ShortcutTarget::Action {
+            action_id: "unknown-action".into(),
+        };
+        assert!(region.validate().is_ok());
+        assert!(long.validate().is_ok());
+        assert!(invalid.validate().is_err());
+        assert!(region.quick_target().is_ok());
+        assert!(long
+            .quick_target()
+            .unwrap()
+            .action
+            .as_deref()
+            == Some("long"));
+    }
+
+    #[test]
+    fn duplicate_shortcut_error_names_conflicting_target() {
+        let conflict = normalize_bindings(vec![
+            ShortcutBinding {
+                accelerator: "Ctrl+Alt+Shift+F22".into(),
+                target: ShortcutTarget::Palette,
+                enabled: true,
+            },
+            ShortcutBinding {
+                accelerator: "control+alt+shift+F22".into(),
+                target: ShortcutTarget::Action {
+                    action_id: "screenshot-region".into(),
+                },
+                enabled: true,
+            },
+        ]);
+        let message = conflict.unwrap_err();
+        assert!(message.contains("快捷键重复"));
+        assert!(message.contains("万能命令面板"));
     }
 }

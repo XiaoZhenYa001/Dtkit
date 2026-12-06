@@ -24,6 +24,8 @@ export function createWindowController({ invoke, appWindow, state, dragHandle, s
     let lastDragUpdate = 0;
     let dragUpdatePending = false;
     let dragMoved = false;
+    let dragEndTimeout = null;
+    let moveRafId = 0;
 
     async function notifyInteracting(interacting) {
         if (setInteraction) {
@@ -149,6 +151,14 @@ export function createWindowController({ invoke, appWindow, state, dragHandle, s
         if (resizeEndTimeout) {
             clearTimeout(resizeEndTimeout);
             resizeEndTimeout = null;
+        }
+        if (dragEndTimeout) {
+            clearTimeout(dragEndTimeout);
+            dragEndTimeout = null;
+        }
+        if (moveRafId) {
+            cancelAnimationFrame(moveRafId);
+            moveRafId = 0;
         }
         await notifyInteracting(false);
     }
@@ -277,7 +287,11 @@ export function createWindowController({ invoke, appWindow, state, dragHandle, s
             document.body.classList.remove('is-dragging');
             if (dragHandle) dragHandle.style.cursor = '';
             if (dragMoved) await savePreferences();
-            setTimeout(() => void notifyInteracting(false), 300);
+            if (dragEndTimeout) clearTimeout(dragEndTimeout);
+            dragEndTimeout = setTimeout(() => {
+                dragEndTimeout = null;
+                void notifyInteracting(false);
+            }, 300);
         }
     });
 

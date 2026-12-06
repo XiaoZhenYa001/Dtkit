@@ -56,7 +56,7 @@ fn show(
     WINDOW_OPEN.store(true, Ordering::Release);
     Ok(())
 }
-fn notice(message: &str) {
+pub(crate) fn notice(message: &str) {
     use windows::{
         core::PCWSTR,
         Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK},
@@ -277,7 +277,9 @@ pub fn run(options: Options, runtime: tokio::runtime::Runtime) -> Result<()> {
                 view.take();
                 WINDOW_OPEN.store(false, Ordering::Release);
                 if let Err(error) = result {
-                    notice(&format!("连接组件已停止：{error}"));
+                    if ready.is_some() {
+                        notice(&format!("连接组件已停止：{error}"));
+                    }
                     outcome = Err(anyhow::anyhow!(error));
                 }
                 *flow = ControlFlow::Exit;

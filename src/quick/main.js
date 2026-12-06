@@ -1,10 +1,14 @@
 import { detectCommand, evaluateExpression, formatNumber, transformText } from './commandEngine.js';
 import { installToolPageRuntime } from '../core/toolPageRuntime.js';
+import { invokeCommand, listenTauriEvent } from '../core/ipc.js';
+import { showToast } from '../core/utils.js';
 import '../css/tool-shortcut.css';
 import { createToolLoading } from '../core/toolLoading.js';
 
-const nativeEvents = window.__TAURI__?.event;
+window.showToast = showToast;
+
 const initialParams = new URLSearchParams(location.search);
+const quickController = new AbortController();
 let pageRuntime = null;
 
 const TOOL_LABELS = Object.freeze({
@@ -25,7 +29,7 @@ const TOOL_LABELS = Object.freeze({
     'text-snippets': '文本片段库', 'screenshot-annotator': '截图与标注', 'region-mirror': '区域悬浮', 'sticky-notes': '便签', 'memo': '备忘录', 'timetable': '课表'
 });
 const RECENT_KEY = 'dtkit_quick_recent_actions';
-const invoke = (...args) => globalThis.window?.__TAURI__?.core?.invoke?.(...args);
+const invoke = (command, args = {}) => invokeCommand(command, args);
 const title = document.getElementById('quickTitle');
 const heading = document.getElementById('quickHeading');
 const description = document.getElementById('quickDescription');
@@ -325,9 +329,11 @@ function targetFromLocation() {
 async function dismiss() {
     if (dismissing) return dismissing;
     dismissing = (async () => {
+        if (searchDelay) { clearTimeout(searchDelay); searchDelay = null; }
         await pageRuntime?.flush();
-        await pageRuntime?.dispose();
         await invoke('dismiss_quick_host');
+        quickController.abort();
+        await pageRuntime?.dispose();
     })().catch(error => {
         dismissing = null;
         description.textContent = `关闭前保存失败：${error}`;
@@ -336,7 +342,8 @@ async function dismiss() {
     return dismissing;
 }
 
-document.getElementById('quickClose').addEventListener('click', dismiss);
+const { signal } = quickController;
+document.getElementById('quickClose').addEventListener('click', dismiss, { signal });
 pinButton.addEventListener('click', async () => {
     if (pinBusy) return;
     pinBusy = true;
@@ -354,21 +361,21 @@ pinButton.addEventListener('click', async () => {
     } finally {
         pinBusy = false;
     }
-});
+}, { signal });
 document.getElementById('quickMinimize').addEventListener('click', () => {
     globalThis.window?.__TAURI__?.window?.getCurrentWindow?.().minimize?.();
-});
+}, { signal });
 document.getElementById('quickMaximize').addEventListener('click', () => {
     globalThis.window?.__TAURI__?.window?.getCurrentWindow?.().toggleMaximize?.();
-});
+}, { signal });
 titlebar?.addEventListener('dblclick', event => {
     if (event.target.closest('button')) return;
     globalThis.window?.__TAURI__?.window?.getCurrentWindow?.().toggleMaximize?.();
-});
-input.addEventListener('input', refreshPalette);
-input.addEventListener('input', schedulePaletteIdleDismiss);
+}, { signal });
+input.addEventListener('input', refreshPalette, { signal });
+input.addEventListener('input', schedulePaletteIdleDismiss, { signal });
 ['pointerdown', 'keydown', 'wheel', 'focusin'].forEach(type => {
-    document.addEventListener(type, schedulePaletteIdleDismiss, { passive: type === 'wheel' });
+    document.addEventListener(type, schedulePaletteIdleDismiss, { passive: type === 'wheel', signal });
 });
 input.addEventListener('keydown', event => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -382,20 +389,25 @@ input.addEventListener('keydown', event => {
         input.value = '';
         refreshPalette();
     }
-});
+}, { signal });
 window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && !input.value
         && !document.querySelector('dialog[open]')
         && (!palette.hidden || !event.target.closest('textarea, input, [contenteditable="true"]'))) dismiss();
-});
+}, { signal });
+window.addEventListener('pagehide', () => {
+    if (searchDelay) { clearTimeout(searchDelay); searchDelay = null; }
+    quickController.abort();
+}, { once: true });
+
 function enqueueTarget(target) {
     targetQueue = targetQueue.then(() => renderTarget(target)).catch(error => {
         description.textContent = String(error); status.hidden = false;
     });
 }
-nativeEvents?.listen('quick-host-target', event => { if (pageRuntime) enqueueTarget(event.payload); });
-nativeEvents?.listen('quick-host-close-request', dismiss);
-nativeEvents?.listen('app-power-state', event => pageRuntime?.setSuspended(Boolean(event.payload?.suspended)));
+listenTauriEvent('quick-host-target', event => { if (pageRuntime) enqueueTarget(event.payload); }, { signal });
+listenTauriEvent('quick-host-close-request', dismiss, { signal });
+listenTauriEvent('app-power-state', event => pageRuntime?.setSuspended(Boolean(event.payload?.suspended)), { signal });
 // Keep window controls usable even if the tool runtime fails to initialize.
 try {
     pageRuntime = installToolPageRuntime({

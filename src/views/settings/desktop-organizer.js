@@ -7,6 +7,7 @@ import {
     setDesktopOrganizerEnabled,
     updateDesktopOrganizerPresentation
 } from '../../core/desktopOrganizer.js';
+import { invokeCommand, listenTauriEvent } from '../../core/ipc.js';
 import { showToast } from '../../core/utils.js';
 import { showConfirmDialog } from './modal.js';
 import { mountShortcutBinding } from '../../core/shortcutBindingControl.js';
@@ -58,35 +59,54 @@ export function initDesktopOrganizerPresentationSettings() {
     if (!container || container.dataset.initialized === 'true') return;
     container.dataset.initialized = 'true';
     container.innerHTML = presentationSettingsMarkup();
+
+    const controller = new AbortController();
+    const { signal } = controller;
+
     const cardMaterial = container.querySelector('.desktop-presentation-preview--space .desktop-preview-space');
     applyGlassSettings(cardMaterial, getSpaceSettings());
     const disposeCardMaterial = subscribeSpaceSettings(settings => applyGlassSettings(cardMaterial, settings));
-    window.addEventListener('pagehide', disposeCardMaterial, { once: true });
+
     const spaceOptions = container.querySelector('#desktopSpaceOptions');
     const openButton = container.querySelector('#openDesktopSpace');
     const motionToggle = container.querySelector('#desktopReducedMotion');
     const errorMessage = container.querySelector('.desktop-presentation-error[role="alert"]');
-    let revision = 0, opening = false;
+    let revision = 0;
+    let opening = false;
     const settingsButton = container.querySelector('#desktopSpaceSettingsButton');
     const settingsButtons = [settingsButton, container.querySelector('#desktopSpaceSettingsAction')];
     let settingsReturnButton = settingsButton;
-    const details = mountSpaceSettingsPanel(container.querySelector('#desktopSpaceSettingsPage'), {
-        onBack: () => {
-            details.hide(); delete container.dataset.detail;
-            settingsButtons.forEach(button => button.setAttribute('aria-expanded', 'false'));
-            settingsReturnButton.focus();
-        },
-        onOpen: () => launchSpace()
-    });
-    settingsButtons.forEach(button => button.addEventListener('click', () => {
-        settingsReturnButton = button; container.dataset.detail = 'space';
-        settingsButtons.forEach(entry => entry.setAttribute('aria-expanded', 'true'));
-        void details.show();
-    }));
 
-    mountShortcutBinding(container.querySelector('#desktopSpaceShortcut'), {
-        label: '桌面空间', icon: 'ri-layout-grid-line', compact: false,
-        hint: '首次启用默认 Ctrl + Alt + D，可在此更改', target: { kind: 'desktopSpace' }
+    // 延迟挂载空间详细设置与实时玻璃演示，避免未打开详情页时的额外 DOM 与 IPC 开销
+    let details = null;
+    const ensureDetails = () => {
+        if (!details) {
+            details = mountSpaceSettingsPanel(container.querySelector('#desktopSpaceSettingsPage'), {
+                onBack: () => {
+                    details.hide();
+                    delete container.dataset.detail;
+                    settingsButtons.forEach(button => button.setAttribute('aria-expanded', 'false'));
+                    settingsReturnButton.focus();
+                },
+                onOpen: () => launchSpace()
+            });
+        }
+        return details;
+    };
+
+    settingsButtons.forEach(button => button.addEventListener('click', () => {
+        settingsReturnButton = button;
+        container.dataset.detail = 'space';
+        settingsButtons.forEach(entry => entry.setAttribute('aria-expanded', 'true'));
+        void ensureDetails().show();
+    }, { signal }));
+
+    const disposeSpaceShortcut = mountShortcutBinding(container.querySelector('#desktopSpaceShortcut'), {
+        label: '桌面空间',
+        icon: 'ri-layout-grid-line',
+        compact: false,
+        hint: '首次启用默认 Ctrl + Alt + D，可在此更改',
+        target: { kind: 'desktopSpace' }
     });
 
     function applyPreferences(preferences, animate = false) {
@@ -104,7 +124,7 @@ export function initDesktopOrganizerPresentationSettings() {
                     && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
                     const preview = input.closest('label').querySelector('.desktop-presentation-preview');
                     preview?.animate?.([
-                        { transform: 'scale(.975)', opacity: .82 },
+                        { transform: 'scale(.975)', opacity: 0.82 },
                         { transform: 'scale(1)', opacity: 1 }
                     ], { duration: 380, easing: 'cubic-bezier(.2,.75,.25,1)' });
                 }
@@ -153,29 +173,28 @@ export function initDesktopOrganizerPresentationSettings() {
             errorMessage.hidden = false;
             console.error('[DesktopOrganizer] 保存桌面外观失败', error);
         }
-    });
+    }, { signal });
+
     window.addEventListener('dtkit:desktop-organizer-presentation-changed', () => {
         applyPreferences(normalizeDesktopOrganizerPresentation(getDesktopOrganizerSettings()));
-    });
+    }, { signal });
     window.addEventListener('dtkit:shortcut-bindings-changed', event => {
         if (event.detail?.bindings?.some(binding => binding.target?.kind === 'desktopSpace' && binding.registered !== false)) {
             clearDesktopOrganizerShortcutWarning();
             applyPreferences(normalizeDesktopOrganizerPresentation(getDesktopOrganizerSettings()));
         }
-    });
+    }, { signal });
     window.addEventListener('storage', event => {
         if (event.key === 'dtkit_desktop_organizer') {
             applyPreferences(normalizeDesktopOrganizerPresentation(getDesktopOrganizerSettings()));
         }
-    });
-    if (typeof window.__TAURI__?.event?.listen === 'function') {
-        window.__TAURI__.event.listen('desktop-organizer-presentation-changed', () => {
-            applyPreferences(normalizeDesktopOrganizerPresentation(getDesktopOrganizerSettings()));
-        }).catch(error => console.error('[DesktopOrganizer] 监听外观同步失败', error));
-    }
+    }, { signal });
+    listenTauriEvent('desktop-organizer-presentation-changed', () => {
+        applyPreferences(normalizeDesktopOrganizerPresentation(getDesktopOrganizerSettings()));
+    }, { signal });
+
     async function launchSpace() {
-        const invoke = window.__TAURI__?.core?.invoke;
-        if (!invoke || opening) return;
+        if (opening || !window.__TAURI__?.core?.invoke) return;
         opening = true;
         const mainToggle = document.getElementById('desktopOrganizerToggle');
         if (mainToggle) mainToggle.disabled = true;
@@ -188,15 +207,24 @@ export function initDesktopOrganizerPresentationSettings() {
             }
             if (!getDesktopOrganizerSettings().enabled) await setDesktopOrganizerEnabled(true);
             phase = '打开';
-            await invoke('desktop_space_show');
-        } catch (error) { errorMessage.textContent = `${phase}空间失败：${String(error)}`; errorMessage.hidden = false; throw error; }
-        finally {
+            await invokeCommand('desktop_space_show', {}, { required: true });
+        } catch (error) {
+            errorMessage.textContent = `${phase}空间失败：${String(error)}`;
+            errorMessage.hidden = false;
+            throw error;
+        } finally {
             opening = false;
             if (mainToggle) mainToggle.disabled = false;
             applyPreferences(normalizeDesktopOrganizerPresentation(getDesktopOrganizerSettings()));
         }
     }
-    openButton.addEventListener('click', () => void launchSpace().catch(() => {}));
+    openButton.addEventListener('click', () => void launchSpace().catch(() => {}), { signal });
+
+    window.addEventListener('pagehide', () => {
+        controller.abort();
+        disposeCardMaterial();
+        disposeSpaceShortcut();
+    }, { once: true });
 }
 
 function setSubSettingsVisibility(element, visible) {
@@ -215,6 +243,9 @@ export async function initDesktopOrganizerSettings() {
     initialized = true;
     initDesktopOrganizerPresentationSettings();
 
+    const controller = new AbortController();
+    const { signal } = controller;
+
     const settings = getDesktopOrganizerSettings();
     mainToggle.checked = settings.enabled;
     if (autoAnalyzeToggle) {
@@ -225,7 +256,7 @@ export async function initDesktopOrganizerSettings() {
 
     appManagerButton?.addEventListener('click', () => {
         window.dispatchEvent(new CustomEvent('dtkit:open-tool-new-tab', { detail: { toolId: 'desktop-app-manager' } }));
-    });
+    }, { signal });
 
     if (settings.enabled) {
         try {
@@ -270,6 +301,10 @@ export async function initDesktopOrganizerSettings() {
         } finally {
             mainToggle.disabled = false;
         }
-    });
+    }, { signal });
 
+    window.addEventListener('pagehide', () => {
+        controller.abort();
+        initialized = false;
+    }, { once: true });
 }

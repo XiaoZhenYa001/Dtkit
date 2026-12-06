@@ -1,21 +1,13 @@
 /**
  * 工具卡片组件
  */
-import { toggleFavorite, isFavorited } from '../core/state.js';
+import { toggleFavorite, isFavorited, TOOL_CATEGORY_BADGES } from '../core/state.js';
 import { isDragging } from '../views/favorites.js';
 
 function getToolBadge(tool) {
     if (tool.status === 'planned') return '即将推出';
     if (tool.status === 'beta') return 'Beta';
-
-    const badgeMap = {
-        dev: '开发',
-        design: '设计',
-        utility: '日常',
-        other: '其他'
-    };
-
-    return badgeMap[tool.category] || '工具';
+    return TOOL_CATEGORY_BADGES[tool.category] || '工具';
 }
 
 /**
@@ -38,21 +30,21 @@ export function createToolCard(tool, onOpenTool) {
     }
     const colorClass = tool.colorClass || 'tool-card__icon--blue';
     const badgeText = getToolBadge(tool);
-    
+
     card.innerHTML = `
-        <button class="tool-card__favorite ${favorited ? 'tool-card__favorite--active' : ''}" title="${favorited ? '取消收藏' : '收藏'}">
-            <i class="ri-star-fill"></i>
+        <button type="button" class="tool-card__favorite ${favorited ? 'tool-card__favorite--active' : ''}" title="${favorited ? '取消收藏' : '收藏'}" aria-label="${favorited ? '取消收藏' : '收藏'} ${tool.name}">
+            <i class="ri-star-${favorited ? 'fill' : 'line'}" aria-hidden="true"></i>
         </button>
-        <button class="tool-card__drag-handle is-initially-hidden" title="拖动调整顺序">
-            <i class="ri-draggable"></i>
+        <button type="button" class="tool-card__drag-handle is-initially-hidden" title="拖动调整顺序" aria-label="拖动调整顺序">
+            <i class="ri-draggable" aria-hidden="true"></i>
         </button>
         <div class="tool-card__header">
             <div class="tool-card__icon ${colorClass}">
-                <i class="${tool.icon}"></i>
+                <i class="${tool.icon}" aria-hidden="true"></i>
             </div>
             <div class="tool-card__meta">
                 <span class="tool-card__badge${isPlanned ? ' tool-card__badge--planned' : ''}">${badgeText}</span>
-                <i class="${isPlanned ? 'ri-time-line' : 'ri-arrow-right-up-line'} tool-card__arrow"></i>
+                <i class="${isPlanned ? 'ri-time-line' : 'ri-arrow-right-up-line'} tool-card__arrow" aria-hidden="true"></i>
             </div>
         </div>
         <h3 class="tool-card__title">${tool.name}</h3>
@@ -62,27 +54,26 @@ export function createToolCard(tool, onOpenTool) {
             <span class="tool-card__footer-chip tool-card__footer-chip--ghost">${tool.id}</span>
         </div>
     `;
-    
+
     // 收藏按钮事件
     const favoriteBtn = card.querySelector('.tool-card__favorite');
-    favoriteBtn.addEventListener('click', (e) => {
+    favoriteBtn.addEventListener('click', e => {
         e.stopPropagation();
         toggleFavorite(tool.id);
         updateFavoriteButton(favoriteBtn, tool.id);
     });
-    
+
     // 卡片整体点击打开工具 - 拖动状态时不触发
-    card.addEventListener('click', (e) => {
-        // 如果正在拖动，不触发点击
+    card.addEventListener('click', e => {
         if (isDragging() || isPlanned) return;
-        
+
         if (e.target !== favoriteBtn && !e.target.closest('.tool-card__favorite') && !e.target.closest('.tool-card__drag-handle')) {
             if (onOpenTool) {
                 onOpenTool(tool.id, tool.name, tool.icon);
             }
         }
     });
-    
+
     return card;
 }
 
@@ -93,5 +84,5 @@ export function updateFavoriteButton(btn, toolId) {
     const favorited = isFavorited(toolId);
     btn.classList.toggle('tool-card__favorite--active', favorited);
     btn.title = favorited ? '取消收藏' : '收藏';
-    btn.innerHTML = `<i class="ri-star-${favorited ? 'fill' : 'line'}"></i>`;
+    btn.innerHTML = `<i class="ri-star-${favorited ? 'fill' : 'line'}" aria-hidden="true"></i>`;
 }

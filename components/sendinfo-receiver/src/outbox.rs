@@ -348,9 +348,29 @@ pub async fn change(State(app): State<Shared>, Json(req): Json<Value>) -> Result
         Some("cancel") => "cancelled",
         _ => return Err(fail("操作无效")),
     };
-    store.db.execute("UPDATE outbox SET status=?3,detail='',updated=?4 WHERE target=?1 AND id=?2 AND status IN ('queued','failed')",params![target,id,next,now()])?;
-    cleanup(&store)?;
-    Ok(Json(json!({"ok":true})))
+    let changed = store.db.execute(
+        "UPDATE outbox SET status=?3,detail='',updated=?4 WHERE target=?1 AND id=?2
+         AND (status='failed' OR (?3='cancelled' AND status='queued'))",
+        params![target, id, next, now()],
+    )?;
+    if changed == 0 {
+        let exists: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE target=?1 AND id=?2)",
+            params![target, id],
+            |r| r.get(0),
+        )?;
+        return Err(if exists {
+            Error(
+                StatusCode::CONFLICT,
+                "任务状态已变化，无法执行此操作".into(),
+            )
+        } else {
+            Error(StatusCode::NOT_FOUND, "发送任务不存在".into())
+        });
+    }
+    // The status is already saved, even when periodic cleanup needs to retry deleting a snapshot.
+    let _ = cleanup(&store);
+    Ok(Json(json!({"ok":true,"status":next})))
 }
 pub fn history(store: &Store) -> anyhow::Result<Vec<Value>> {
     let mut statement=store.db.prepare("SELECT o.target,o.id,o.title,o.kind,o.status,o.detail,o.updated,COALESCE(p.name,o.target) FROM outbox o LEFT JOIN peers p ON p.id=o.target WHERE o.status IN ('queued','failed') OR o.rowid IN (SELECT rowid FROM outbox WHERE status NOT IN ('queued','failed') ORDER BY updated DESC,rowid DESC LIMIT 50) ORDER BY CASE WHEN o.status IN ('queued','failed') THEN 0 ELSE 1 END,o.updated DESC,o.rowid DESC")?;

@@ -4,6 +4,8 @@ import {
     reorderLauncherFiles, setLauncherPinned
 } from './launcher-model.js';
 import { createLauncherMotion } from './launcher-motion.js';
+import { bindLauncherPointerDrag } from './launcher-pointer-drag.js';
+import { glassLuminance, observeIconTones } from './launcher-contrast.js';
 import { createIconHydrator } from './icon-hydration.js';
 import { formatFileSize } from './views/file-view.js';
 import { launcherFallbackIcon } from './launcher-icons.js';
@@ -18,6 +20,8 @@ const search = $('#spaceSearch'), lists = $('#spaceLists'), fileGrid = $('#fileG
 const filters = $('.launcher-filters'), breadcrumb = $('.launcher-breadcrumb'), status = $('#spaceStatus');
 const preview = $('#filePreview'), previewContent = $('#previewContent'), menu = $('#fileMenu');
 const background = $('.launcher-inner');
+const dropZone = $('#pinDropZone'), undoButton = $('#undoSpaceEdit');
+let lastEdit = null;
 const nodes = new Map(), unlisteners = [];
 const iconSources = new WeakMap();
 let iconRevision = 0;
@@ -31,8 +35,18 @@ const state = {
 let preferences = normalizeLauncherPreferences({}), preferencesWritable = false, metadataError = '', closeRevision = 0, previewMotionRevision = 0;
 let groupCache = null, pinCache = null;
 let composing = false;
-let backdropGrid = null, contrastFrame = 0;
-const contrastMedia = window.matchMedia('(prefers-contrast: more), (prefers-reduced-transparency: reduce)');
+let backdropGrid = null, contrastFrame = 0, pendingInkScope = null;
+const lowerNames = new WeakMap();
+const getLowerName = file => {
+    if (!file) return '';
+    let value = lowerNames.get(file);
+    if (value === undefined) {
+        value = String(file.name || '').toLocaleLowerCase();
+        lowerNames.set(file, value);
+    }
+    return value;
+};
+const contrastMedia = window.matchMedia('(prefers-contrast: more), (prefers-reduced-transparency: reduce), (forced-colors: active)');
 const hydrator = createIconHydrator({ invoke, document, window });
 const motion = createLauncherMotion({
     root, panel: root, material: $('.launcher-material'), inner: $('.launcher-inner'), lists,
@@ -40,7 +54,7 @@ const motion = createLauncherMotion({
 });
 const keyboardHelp = document.createElement('p');
 keyboardHelp.id = 'spaceKeyboardHelp'; keyboardHelp.hidden = true;
-keyboardHelp.textContent = '方向键切换当前项目，Enter 打开，空格预览，Shift+F10 打开操作菜单，可固定或取消固定；Tab 离开文件区。';
+keyboardHelp.textContent = '方向键切换项目，Enter 打开，空格预览，Shift+F10 打开菜单可固定或取消固定。Ctrl+Shift+左右方向键调整顺序，Ctrl+Z 撤销，Tab 离开文件区。';
 lists.append(keyboardHelp);
 for (const [grid, label] of [[pinnedGrid, '固定项目'], [fileGrid, '文件与应用']]) {
     grid.setAttribute('role', 'list'); grid.setAttribute('aria-label', label);
@@ -51,45 +65,78 @@ for (const button of menu.querySelectorAll('button')) button.setAttribute('role'
 
 function setStatus(message, error = false) {
     status.textContent = message; status.dataset.error = String(error);
+    scheduleBackdropInk();
 }
-function scheduleBackdropInk() {
+observeIconTones(lists);
+const visibleCards = new Set();
+const inkObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+        if (entry.isIntersecting && entry.target.isConnected) visibleCards.add(entry.target);
+        else visibleCards.delete(entry.target);
+    }
+    scheduleBackdropInk();
+}, { root: lists, rootMargin: '64px' });
+const inkControls = '.launcher-header h1,.launcher-search,.launcher-search kbd,.launcher-header .icon-button,.launcher-filters button,.launcher-breadcrumb button,#folderName,#folderSummary,#spaceStatus,#undoSpaceEdit,.launcher-hints,.drag-hint,#pinDropZone,#spaceEmpty,.launcher-lists h2';
+function scheduleBackdropInk(scope = 'all') {
+    pendingInkScope = !pendingInkScope || pendingInkScope === scope ? scope : 'all';
     if (contrastFrame || !state.visible || state.destroyed) return;
     contrastFrame = requestAnimationFrame(() => {
+        const activeScope = pendingInkScope || 'all';
+        pendingInkScope = null;
         contrastFrame = 0;
         if (!state.visible || state.destroyed) return;
         const width = root.clientWidth, height = root.clientHeight;
         if (!width || !height) return;
-        for (const target of root.querySelectorAll('.launcher-card[data-id],.launcher-header h1,.launcher-search,.launcher-search kbd,.launcher-header .icon-button,.launcher-filters,.launcher-breadcrumb button,#folderName,#spaceStatus,.launcher-hints')) {
-            if (!backdropGrid || document.documentElement.dataset.nativeBackdrop === 'unavailable' || contrastMedia.matches) {
-                delete target.dataset.ink;
-                for (const name of ['--space-ink', '--space-muted', '--space-blue', '--space-glyph', '--space-text-shadow']) target.style.removeProperty(name);
-                continue;
+        if (!backdropGrid || document.documentElement.dataset.nativeBackdrop === 'unavailable' || contrastMedia.matches) {
+            for (const node of root.querySelectorAll('[data-ink]')) {
+                delete node.dataset.ink; node.removeAttribute('data-seam');
             }
-            // Layout offsets exclude the spring/FLIP transforms, so a moving
-            // card receives the ink for its destination. No backdrop is copied.
-            let x = target.classList.contains('launcher-search') ? Math.min(44, target.offsetWidth / 2) : target.offsetWidth / 2;
-            let y = target.offsetHeight / 2;
-            for (let node = target; node && node !== root; node = node.offsetParent) {
+            return;
+        }
+        const lightGlass = document.documentElement.dataset.appearance === 'light';
+        const opacity = getLauncherOptions().glassOpacity / 100;
+        const luminanceAt = (x, y) => glassLuminance(backdropGrid, x / width, y / height, lightGlass, opacity);
+        const crossover = .205;
+        const updates = [];
+        function sample(target, anchor = target, alignLeft = false, caption = false) {
+            if (!anchor.offsetWidth || !anchor.offsetHeight) return;
+            let x = alignLeft ? Math.min(24, anchor.offsetWidth / 2) : anchor.offsetWidth / 2;
+            let y = caption ? Math.min(13, anchor.offsetHeight / 2) : anchor.offsetHeight / 2;
+            for (let node = anchor; node && node !== root; node = node.offsetParent) {
                 x += node.offsetLeft; y += node.offsetTop;
             }
-            if (lists.contains(target)) y -= lists.scrollTop;
-            const gx = Math.max(0, Math.min(8, (x / width - .05) / .1125));
-            const gy = Math.max(0, Math.min(4, (y / height - .05) / .225));
-            const ix = Math.min(7, Math.floor(gx)), iy = Math.min(3, Math.floor(gy));
-            const mix = (a, b, ratio) => a + (b - a) * ratio;
-            const value = mix(mix(backdropGrid[iy * 9 + ix], backdropGrid[iy * 9 + ix + 1], gx - ix),
-                mix(backdropGrid[(iy + 1) * 9 + ix], backdropGrid[(iy + 1) * 9 + ix + 1], gx - ix), gy - iy);
-            const light = value > .28, ink = light ? 'light' : 'dark';
-            if (target.dataset.ink === ink) continue;
-            target.dataset.ink = ink;
-            target.style.setProperty('--space-ink', light ? '#202b3b' : '#f4f6fb');
-            target.style.setProperty('--space-muted', light ? '#28394dd1' : '#dae1edc7');
-            target.style.setProperty('--space-blue', light ? '#286da6' : '#b9ddff');
-            target.style.setProperty('--space-glyph', light ? '#526980' : '#eff6ff');
-            target.style.setProperty('--space-text-shadow', light ? '0 1px 1px #ffffff40' : '0 1px 3px #0008');
+            if (lists.contains(anchor)) y -= lists.scrollTop;
+            const center = luminanceAt(x, y);
+            const ink = center > crossover ? 'light' : 'dark';
+            let seam = false;
+            if (caption) {
+                const levels = [center, luminanceAt(x - anchor.offsetWidth / 2, y),
+                    luminanceAt(x + anchor.offsetWidth / 2, y), luminanceAt(x, y + anchor.offsetHeight / 2)];
+                const low = Math.min(...levels), high = Math.max(...levels);
+                // A smooth gradient can cross the ink threshold without needing a backplate.
+                seam = low <= crossover && high > crossover && high - low > .13;
+            }
+            updates.push({ target, ink, seam });
+        }
+        if (activeScope !== 'list') {
+            for (const target of root.querySelectorAll(inkControls)) {
+                sample(target, target, target.matches('h2,.launcher-search,#pinDropZone,#folderSummary'));
+            }
+        }
+        if (activeScope !== 'chrome') {
+            for (const card of visibleCards) {
+                sample(card, card.querySelector('.file-art'));
+                sample(card.querySelector('.file-name'), undefined, false, true);
+            }
+        }
+        for (const { target, ink, seam } of updates) {
+            if (target.dataset.ink !== ink) target.dataset.ink = ink;
+            target.toggleAttribute('data-seam', seam);
         }
     });
 }
+const scheduleListInk = () => scheduleBackdropInk('list');
+const scheduleFullInk = () => scheduleBackdropInk('all');
 function fileKind(file) {
     if (file.is_folder) return 'folder';
     if (file.app_id || file.category === 'program') return 'app';
@@ -113,7 +160,7 @@ function knownFile(id) {
 }
 function matches(file) {
     return (state.filter === 'all' || fileKind(file) === state.filter)
-        && (!state.query || file.name.toLocaleLowerCase().includes(state.query.toLocaleLowerCase()));
+        && (!state.query || getLowerName(file).includes(state.query.toLocaleLowerCase()));
 }
 const filterButtons = [...filters.querySelectorAll('[data-filter]')];
 for (const button of filterButtons) {
@@ -152,7 +199,12 @@ function savePreferences(next) {
         // A failed legacy migration must finish its backup before a user edit
         // can replace v2; a transient failure never discards the loaded state.
         if (localStorage.getItem(LAUNCHER_STORAGE_KEY) === null) migrateLauncherPreferences(localStorage);
-        else readLauncherPreferences(localStorage);
+        const stored = readLauncherPreferences(localStorage);
+        if (JSON.stringify(stored) !== JSON.stringify(preferences)) {
+            preferences = stored; clearUndo(); render();
+            setStatus('固定与排序已在其他窗口更新，请再试一次');
+            return false;
+        }
         localStorage.setItem(LAUNCHER_STORAGE_KEY, JSON.stringify(normalized));
         preferences = normalized; metadataError = ''; return true;
     } catch (error) {
@@ -162,7 +214,6 @@ function savePreferences(next) {
 function updateNode(node, file, lane) {
     const id = launcherFileId(file), button = node.querySelector('.launcher-file'), pin = node.querySelector('.pin-button');
     node.dataset.id = id; node.dataset.lane = lane; node.dataset.selected = String(state.selected === id);
-    node.draggable = true;
     button.tabIndex = -1; pin.tabIndex = -1;
     const previousIcon = iconSources.get(button), source = file.icon || null;
     if (button.dataset.path !== file.path || previousIcon?.source !== source || previousIcon?.revision !== iconRevision) {
@@ -185,7 +236,7 @@ function updateNode(node, file, lane) {
     button.querySelector('.file-icon').dataset.kind = fileKind(file);
     const artwork = button.querySelector('.file-art');
     artwork.dataset.kind = fileKind(file); artwork.dataset.media = file.category || 'other';
-    button.querySelector('.file-name').textContent = file.name; button.title = file.name;
+    button.querySelector('.file-name > span').textContent = file.name; button.title = file.name;
     const pinned = isPinned(file);
     pin.setAttribute('aria-pressed', String(pinned)); pin.setAttribute('aria-label', `${pinned ? '取消固定' : '固定'} ${file.name}`);
     pin.title = pinned ? '取消固定' : '固定到空间';
@@ -196,10 +247,8 @@ function cardFor(file, lane) {
     if (!node) {
         node = document.createElement('article'); node.className = 'launcher-card';
         node.setAttribute('role', 'listitem');
-        node.innerHTML = '<button class="launcher-file file-item" type="button" draggable="false" tabindex="-1" aria-describedby="spaceKeyboardHelp" aria-haspopup="menu" aria-controls="fileMenu" aria-keyshortcuts="Enter Space Shift+F10"><span class="file-art glass-icon-tile"><span class="file-icon"></span></span><span class="file-name"></span></button><button type="button" class="pin-button" draggable="false" tabindex="-1"><i class="ri-pushpin-line" aria-hidden="true"></i></button>';
-        node.addEventListener('dragstart', event => startDrag(event, node));
-        node.addEventListener('dragend', finishDrag);
-        nodes.set(id, node);
+        node.innerHTML = '<button class="launcher-file file-item" type="button" draggable="false" tabindex="-1" aria-describedby="spaceKeyboardHelp" aria-haspopup="menu" aria-controls="fileMenu" aria-keyshortcuts="Enter Space Shift+F10"><span class="file-art glass-icon-tile"><span class="file-icon"></span></span><span class="file-name"><span></span></span></button><button type="button" class="pin-button" draggable="false" tabindex="-1"><i class="ri-pushpin-line" aria-hidden="true"></i></button>';
+        nodes.set(id, node); inkObserver.observe(node);
     }
     updateNode(node, file, lane); return node;
 }
@@ -216,6 +265,7 @@ function releaseDetachedCards() {
     for (const [id, node] of nodes) {
         if (node.isConnected) continue;
         motion.cancel(node);
+        inkObserver.unobserve(node); visibleCards.delete(node);
         nodes.delete(id);
     }
 }
@@ -260,7 +310,7 @@ function render({ instant = false, preserveStatus = false } = {}) {
             const term = state.query.toLocaleLowerCase();
             for (const lane of [groupCache.pinned, groupCache.ordered]) {
                 for (const file of lane) {
-                    if (term && !file.name.toLocaleLowerCase().includes(term)) continue;
+                    if (term && !getLowerName(file).includes(term)) continue;
                     counts.all++;
                     counts[fileKind(file)]++;
                 }
@@ -299,9 +349,41 @@ function closeMenu({ restoreFocus = false } = {}) {
     menu.hidden = true; state.menuFile = null; menuReturnId = '';
     if (restoreFocus) restoreFileFocus(id);
 }
+function clearUndo() {
+    lastEdit = null;
+    undoButton.hidden = true;
+}
+function commitEdit(next, file, message, instant = false) {
+    const previous = preferences;
+    if (JSON.stringify(previous) === JSON.stringify(next) || !savePreferences(next)) return;
+    const id = launcherFileId(file);
+    lastEdit = { previous, id, name: file.name };
+    undoButton.hidden = false;
+    undoButton.title = `撤销：${message} · ${file.name}（Ctrl+Z）`;
+    undoButton.setAttribute('aria-label', undoButton.title);
+    state.selected = state.activeId = id;
+    closeMenu(); render({ instant });
+    setStatus(`${message} · ${file.name}`);
+}
+function undoEdit() {
+    if (!lastEdit || !savePreferences(lastEdit.previous)) return;
+    const { id, name } = lastEdit;
+    clearUndo();
+    state.selected = state.activeId = id;
+    render({ instant: true });
+    restoreFileFocus(id);
+    setStatus(`已撤销 · ${name}`);
+}
+undoButton.addEventListener('click', undoEdit);
 function togglePin(file) {
-    if (!file || !savePreferences(setLauncherPinned(preferences, file, !isPinned(file)))) return;
-    closeMenu(); render();
+    if (!file) return;
+    const pin = !isPinned(file);
+    const next = setLauncherPinned(preferences, file, pin);
+    if (pin && next.pinned.length === preferences.pinned.length) {
+        setStatus('无法添加到固定区', true);
+        return;
+    }
+    commitEdit(next, file, pin ? '已固定' : '已取消固定');
 }
 async function scan({ force = false } = {}) {
     if (state.scanPromise) return state.scanPromise;
@@ -341,6 +423,8 @@ async function reveal(payload = {}) {
     if (Array.isArray(payload.backgroundLuminance) && payload.backgroundLuminance.length === 45
         && payload.backgroundLuminance.every(value => Number.isFinite(value) && value >= 0 && value <= 1)) {
         backdropGrid = payload.backgroundLuminance;
+    } else if (!state.visible) {
+        backdropGrid = null;
     }
     closeRevision++; state.visible = true; root.inert = false; root.setAttribute('aria-hidden', 'false');
     scheduleBackdropInk();
@@ -350,6 +434,7 @@ async function reveal(payload = {}) {
 }
 async function dismiss({ instant = false } = {}) {
     if (!state.visible) return;
+    finishDrag();
     const revision = ++closeRevision, session = state.nativeSession;
     state.visible = false; state.folderRevision++; clearInterval(state.poll); state.poll = null;
     closeMenu(); await closePreview({ instant: true }); root.inert = true; root.setAttribute('aria-hidden', 'true');
@@ -487,41 +572,129 @@ function showMenu(event, file, { keyboard = false } = {}) {
     menu.style.top = `${Math.max(8, Math.min(y - bounds.y, bounds.height - size.height - 8))}px`;
     menu.querySelector('button').focus({ preventScroll: true });
 }
-function clearDrop() { root.querySelectorAll('.drop-before,.drop-at-end').forEach(node => node.classList.remove('drop-before', 'drop-at-end')); }
-function startDrag(event, node) {
-    if (!event.dataTransfer || state.previewOpen) { event.preventDefault(); return; }
-    state.drag = { id: node.dataset.id, lane: node.dataset.lane, before: null }; closeMenu();
-    event.dataTransfer.setData('application/x-dtkit-space-item', node.dataset.id); event.dataTransfer.effectAllowed = 'move';
-    node.classList.add('is-dragging'); setStatus('拖动调整此区域的顺序，原文件位置保持不变');
+function clearDrop() {
+    const drag = state.drag;
+    if (!drag) return;
+    drag.marker?.classList.remove('drop-before', 'drop-after');
+    drag.neighbor?.classList.remove('drop-neighbor');
+    if (drag.target === dropZone) dropZone.querySelector('span').textContent = `拖到这里${drag.pinAction}`;
+    drag.marker = drag.neighbor = drag.target = null;
+    dropZone.classList.remove('is-target');
+}
+function startDrag(node) {
+    const file = knownFile(node.dataset.id);
+    if (state.previewOpen || !file || !state.visible) return false;
+    state.drag = { id: node.dataset.id, lane: node.dataset.lane, node, file, pinAction: isPinned(file) ? '取消固定' : '固定',
+        canReturnToRoot: node.dataset.lane === 'pinned' && state.files.some(item => launcherFileId(item) === node.dataset.id) };
+    closeMenu();
+    dropZone.querySelector('span').textContent = `拖到这里${state.drag.pinAction}`;
+    dropZone.hidden = false;
+    root.classList.add('is-dragging');
+    node.classList.add('is-dragging'); setStatus(`正在整理 · ${file.name}`);
+    return true;
 }
 function finishDrag() {
-    state.drag = null; clearDrop(); root.querySelectorAll('.is-dragging').forEach(node => node.classList.remove('is-dragging'));
+    resetPointer();
+    if (!state.drag) return;
+    clearDrop();
+    state.drag.node.classList.remove('is-dragging');
+    root.classList.remove('is-dragging'); dropZone.hidden = true;
+    state.drag = null;
     if (state.pendingRender) { state.pendingRender = false; render(); }
+    else setStatus(metadataError || `${fileGrid.childElementCount + pinnedGrid.childElementCount} 个项目`, !!metadataError);
 }
-for (const grid of [pinnedGrid, fileGrid]) {
-    grid.addEventListener('dragover', event => {
-        if (!state.drag || state.drag.lane !== grid.dataset.lane) return;
-        event.preventDefault(); event.dataTransfer.dropEffect = 'move'; clearDrop();
-        const target = event.target.closest('.launcher-card[data-id]');
-        if (target?.dataset.id === state.drag.id) { state.drag.before = state.drag.id; return; }
-        if (!target) { state.drag.before = null; grid.classList.add('drop-at-end'); return; }
-        const rect = target.getBoundingClientRect();
-        const before = event.clientX < rect.x + rect.width / 2 ? target : target.nextElementSibling;
-        state.drag.before = before?.dataset.id || null;
-        if (before) before.classList.add('drop-before'); else grid.classList.add('drop-at-end');
-    });
-    grid.addEventListener('drop', event => {
-        if (!state.drag || state.drag.lane !== grid.dataset.lane) return;
-        event.preventDefault();
-        const drag = state.drag, ids = [...grid.children].map(node => node.dataset.id);
-        const all = groups({ filtered: false });
-        const next = reorderLauncherFiles(preferences, drag.lane, drag.id, drag.before, ids, drag.lane === 'pinned' ? all.pinned : all.files);
-        state.drag = null; clearDrop(); root.querySelectorAll('.is-dragging').forEach(node => node.classList.remove('is-dragging'));
-        if (savePreferences(next)) render();
-    });
+function dropTarget(element) {
+    const drag = state.drag;
+    if (!drag || !element) return null;
+    if (dropZone.contains(element)) return dropZone;
+    let grid = element.closest('.launcher-grid');
+    if (!grid) {
+        const pinnedSection = $('#pinnedSection');
+        if (pinnedSection && !pinnedSection.hidden && pinnedSection.contains(element) && (drag.lane === 'root' || drag.lane === 'pinned')) {
+            grid = pinnedGrid;
+        }
+    }
+    if (!grid || !lists.contains(grid)) return null;
+    if (grid.dataset.lane === drag.lane || grid === pinnedGrid && drag.lane === 'root') return grid;
+    // Unpinning a nested item doesn't create a root file. Use the unpin zone instead.
+    return grid === fileGrid && drag.canReturnToRoot ? grid : null;
 }
-root.addEventListener('dragover', event => { if (!state.drag) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'; } });
-root.addEventListener('drop', event => { event.preventDefault(); });
+function insertionBefore(grid, x, y) {
+    // Search in visual row order so the gaps and the unused end of the last row
+    // are valid drop targets too. Card content moves, but its hit box stays put.
+    const cards = grid.children;
+    if (state.drag && state.drag.gapGrid !== grid) {
+        state.drag.gapGrid = grid;
+        state.drag.halfGap = parseFloat(getComputedStyle(grid).rowGap) / 2 || 0;
+    }
+    const halfGap = state.drag ? state.drag.halfGap : (parseFloat(getComputedStyle(grid).rowGap) / 2 || 0);
+    let low = 0, high = cards.length;
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2), rect = cards[mid].getBoundingClientRect();
+        const after = y >= rect.bottom + halfGap || (y >= rect.top - halfGap && x >= rect.left + rect.width / 2);
+        if (after) low = mid + 1; else high = mid;
+    }
+    return cards[low] || null;
+}
+function previewDrop(target, before) {
+    const drag = state.drag;
+    if (drag.target === target && drag.before === before) return;
+    if (target && target !== dropZone && target.dataset.lane === drag.lane && (before === drag.node || before === drag.node.nextElementSibling)) {
+        clearDrop();
+        return;
+    }
+    // Batch DOM reads before writing indicator classes to prevent layout thrash
+    const marker = target && target !== dropZone ? (before || target.lastElementChild) : null;
+    const prevNeighbor = before?.previousElementSibling;
+    const sameRowNeighbor = Boolean(prevNeighbor && before && prevNeighbor.offsetTop === before.offsetTop);
+    clearDrop();
+    drag.target = target; drag.before = before;
+    if (!target) return;
+    if (target === dropZone) {
+        dropZone.classList.add('is-target');
+        dropZone.querySelector('span').textContent = `松开即可${drag.pinAction}`;
+        return;
+    }
+    drag.marker = marker;
+    drag.marker?.classList.add(before ? 'drop-before' : 'drop-after');
+    if (sameRowNeighbor) {
+        drag.neighbor = prevNeighbor;
+        prevNeighbor.classList.add('drop-neighbor');
+    }
+}
+function moveToGrid(drag, grid, before, instant = false) {
+    const lane = grid.dataset.lane, crossing = lane !== drag.lane;
+    if (!crossing && (before === drag.node || before === drag.node.nextElementSibling)) return;
+    const all = groups({ filtered: false }), files = lane === 'pinned' ? all.pinned : all.files;
+    const ids = Array.from(grid.children, node => node.dataset.id);
+    let next = preferences;
+    if (crossing) {
+        next = setLauncherPinned(preferences, drag.file, lane === 'pinned');
+        if (lane === 'pinned' && next.pinned.length === preferences.pinned.length) {
+            setStatus('无法添加到固定区', true); return;
+        }
+        ids.push(drag.id);
+    }
+    next = reorderLauncherFiles(next, lane, drag.id, before?.dataset.id, ids, crossing ? [...files, drag.file] : files);
+    const action = crossing ? (lane === 'pinned' ? '已固定' : '已取消固定') : '已调整顺序';
+    commitEdit(next, drag.file, action, instant);
+}
+const resetPointer = bindLauncherPointerDrag({
+    root, lists, start: startDrag, cancel: finishDrag,
+    hover(element, x, y) {
+        const target = dropTarget(element);
+        previewDrop(target, target && target !== dropZone ? insertionBefore(target, x, y) : null);
+    },
+    drop(element, x, y) {
+        const drag = state.drag, target = dropTarget(element);
+        const before = target && target !== dropZone ? insertionBefore(target, x, y) : null;
+        finishDrag();
+        if (target === dropZone) togglePin(drag.file);
+        else if (target) moveToGrid(drag, target, before);
+    }
+});
+root.addEventListener('dragover', event => { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'; });
+root.addEventListener('drop', event => event.preventDefault());
 lists.addEventListener('focusin', event => {
     const button = event.target.closest('.launcher-file');
     if (button) select(button.closest('.launcher-card').dataset.id);
@@ -589,7 +762,8 @@ document.addEventListener('keydown', event => {
     const editing = event.target.matches('input,textarea,[contenteditable=true]');
     if (event.key === 'Escape') {
         event.preventDefault();
-        if (!menu.hidden) closeMenu({ restoreFocus: true });
+        if (state.drag) finishDrag();
+        else if (!menu.hidden) closeMenu({ restoreFocus: true });
         else if (state.previewOpen) void closePreview({ restoreFocus: true });
         else if (state.folders.length) back(); else void dismiss();
         return;
@@ -618,7 +792,18 @@ document.addEventListener('keydown', event => {
         } else if (event.key === 'Tab') closeMenu({ restoreFocus: true });
         return;
     }
+    if (!editing && !state.drag && lastEdit && event.ctrlKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault(); undoEdit(); return;
+    }
     const focused = event.target.closest('.launcher-card[data-id]');
+    if (focused && event.ctrlKey && event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        event.preventDefault();
+        const earlier = event.key === 'ArrowLeft', neighbor = earlier ? focused.previousElementSibling : focused.nextElementSibling;
+        const file = knownFile(focused.dataset.id);
+        if (file && neighbor) moveToGrid({ id: focused.dataset.id, lane: focused.dataset.lane, node: focused, file },
+            focused.parentElement, earlier ? neighbor : neighbor.nextElementSibling, true);
+        return;
+    }
     if (focused && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) {
         showMenu(event, knownFile(focused.dataset.id), { keyboard: true }); return;
     }
@@ -655,7 +840,8 @@ function directionalCard(candidates, index, key) {
             : Math.abs(a.dx) - Math.abs(b.dx))[0].node;
 }
 window.addEventListener('storage', event => {
-    if (event.key === LAUNCHER_STORAGE_KEY) {
+    if (event.key === LAUNCHER_STORAGE_KEY || event.key === null) {
+        clearUndo(); finishDrag();
         try {
             preferences = readLauncherPreferences(localStorage);
             preferencesWritable = true; metadataError = ''; render();
@@ -666,15 +852,15 @@ window.addEventListener('storage', event => {
         }
     } else if (event.key === 'dtkit_desktop_organizer') motion.refresh();
 });
-window.addEventListener('dtkit:space-settings-applied', () => motion.refresh());
-window.addEventListener('dtkit:space-material-applied', scheduleBackdropInk);
-contrastMedia.addEventListener('change', scheduleBackdropInk);
+window.addEventListener('dtkit:space-settings-applied', () => { motion.refresh(); scheduleFullInk(); });
+window.addEventListener('dtkit:space-material-applied', scheduleFullInk);
+contrastMedia.addEventListener('change', scheduleFullInk);
 const observer = new ResizeObserver(() => {
-    scheduleBackdropInk();
+    scheduleFullInk();
     motion.indicator(filters, filters.querySelector(`[data-filter="${state.filter}"]`), true);
-    if (state.previewOpen && state.previewFile) void animatePreview(true, state.previewFile);
+    if (state.previewOpen && state.previewFile) void animatePreview(true, state.previewFile, true);
 }); observer.observe(root);
-lists.addEventListener('scroll', scheduleBackdropInk, { passive: true });
+lists.addEventListener('scroll', scheduleListInk, { passive: true });
 
 async function listen(name, callback) {
     const unlisten = await window.__TAURI__.event.listen(name, callback);
@@ -709,10 +895,10 @@ async function initialize() {
 }
 window.addEventListener('pagehide', () => {
     state.destroyed = true; state.previewRevision++; state.folderRevision++; closeRevision++;
-    clearInterval(state.poll); observer.disconnect(); hydrator.destroy(); motion.destroy();
+    clearInterval(state.poll); observer.disconnect(); inkObserver.disconnect(); visibleCards.clear(); hydrator.destroy(); motion.destroy();
     if (contrastFrame) cancelAnimationFrame(contrastFrame);
-    window.removeEventListener('dtkit:space-material-applied', scheduleBackdropInk);
-    contrastMedia.removeEventListener('change', scheduleBackdropInk);
+    window.removeEventListener('dtkit:space-material-applied', scheduleFullInk);
+    contrastMedia.removeEventListener('change', scheduleFullInk);
     disposePdfPreview?.(); disposePdfPreview = null; nodes.clear();
     groupCache = null; pinCache = null;
     unlisteners.forEach(unlisten => unlisten());

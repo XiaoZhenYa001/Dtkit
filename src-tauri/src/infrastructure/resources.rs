@@ -151,7 +151,7 @@ impl ResourceGovernor {
                 .config_file(RESOURCE_POLICY_FILE)?;
             let serialized = serde_json::to_vec_pretty(&policy)
                 .map_err(|error| format!("序列化资源策略失败: {error}"))?;
-            fs::write(path, serialized).map_err(|error| format!("保存资源策略失败: {error}"))
+            super::fs_atomic::atomic_write_synced(&path, &serialized, "资源策略")
         })();
         if let Err(error) = persist_result {
             let _ = self.set_policy(previous);
@@ -285,12 +285,15 @@ pub(crate) fn get_resource_policy(governor: tauri::State<'_, ResourceGovernor>) 
 }
 
 #[tauri::command]
-pub(crate) fn set_resource_policy(
+pub(crate) async fn set_resource_policy(
     app: AppHandle,
-    governor: tauri::State<'_, ResourceGovernor>,
     policy: ResourcePolicy,
 ) -> Result<(), String> {
-    governor.replace_policy(&app, policy)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<ResourceGovernor>().replace_policy(&app, policy)
+    })
+    .await
+    .map_err(|error| format!("保存资源策略任务异常结束: {error}"))?
 }
 
 #[tauri::command]
@@ -300,11 +303,14 @@ pub(crate) async fn get_resource_snapshot(app: AppHandle) -> Result<ResourceSnap
     let shortcuts = app.state::<ShortcutRegistry>();
     let job_records = jobs.snapshot()?;
     let component = super::sendinfo::executable_path(&app).ok();
-    let (app_memory, sendinfo_memory) = tauri::async_runtime::spawn_blocking(move || {
-        super::process_memory::snapshot(component.as_deref())
+    let snapshot_app = app.clone();
+    let (app_memory, sendinfo_memory, storage) = tauri::async_runtime::spawn_blocking(move || {
+        let (app_memory, sendinfo_memory) = super::process_memory::snapshot(component.as_deref());
+        let storage = snapshot_app.state::<StorageManager>().usage()?;
+        Ok::<_, String>((app_memory, sendinfo_memory, storage))
     })
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())??;
     Ok(ResourceSnapshot {
         mode: governor.mode(),
         captured_at: chrono::Utc::now().timestamp_millis(),
@@ -324,7 +330,7 @@ pub(crate) async fn get_resource_snapshot(app: AppHandle) -> Result<ResourceSnap
             .state::<TransferStationManager>()
             .has_active_share()
             .await,
-        storage: app.state::<StorageManager>().usage()?,
+        storage,
         clipboard_collection_active: app
             .state::<super::clipboard_puzzle::PuzzleManager>()
             .has_active_collection(),

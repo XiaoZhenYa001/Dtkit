@@ -42,14 +42,17 @@ export function initSettingsNavigation() {
     let arrivalTimer = null;
     let arrivalSection = null;
     let deferredHash = readHash();
+    let cachedOffset = 16;
+
     const visible = () => Boolean(view?.classList.contains('view--active') && panels.getClientRects().length);
-    const offset = section => {
-        const margin = Number.parseFloat(getComputedStyle(section).scrollMarginTop) || 16;
-        const horizontal = navigation.clientWidth >= panels.clientWidth * .8 && navigation.clientHeight < 160;
-        return horizontal ? Math.max(margin, navigation.getBoundingClientRect().height + 12) : margin;
+    const refreshOffset = () => {
+        if (!visible()) return;
+        const margin = Number.parseFloat(getComputedStyle(sections[0]).scrollMarginTop) || 16;
+        const horizontal = navigation.clientWidth >= panels.clientWidth * 0.8 && navigation.clientHeight < 160;
+        cachedOffset = horizontal ? Math.max(margin, navigation.getBoundingClientRect().height + 12) : margin;
     };
     const targetTop = section => Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight,
-        scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset(section)));
+        scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top - cachedOffset));
     const revealLink = link => {
         if (navigation.scrollWidth <= navigation.clientWidth) return;
         const bounds = link.getBoundingClientRect();
@@ -79,7 +82,7 @@ export function initSettingsNavigation() {
         if (pendingTarget && Math.abs(scroller.scrollTop - targetTop(pendingTarget)) > 2) return;
         pendingTarget = null;
         const positions = sections.map(section => ({ id: section.id, top: section.getBoundingClientRect().top }));
-        activate(activeSettingsSection(positions, scroller.getBoundingClientRect().top + offset(sections[0]) + 2,
+        activate(activeSettingsSection(positions, scroller.getBoundingClientRect().top + cachedOffset + 2,
             scroller.scrollTop > 0 && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2));
     };
     const queueSync = () => { if (frame === null) frame = requestAnimationFrame(sync); };
@@ -92,6 +95,7 @@ export function initSettingsNavigation() {
         catch { return null; }
     }
     function goTo(section, { instant = false, focus = false, updateHash = false } = {}) {
+        refreshOffset();
         clearTimeout(settleTimer);
         clearArrival();
         const smooth = !instant && !prefersReducedSettingsMotion();
@@ -130,26 +134,68 @@ export function initSettingsNavigation() {
             links[next].focus({ preventScroll: true }); revealLink(links[next]);
         });
     });
+
+    // 设置页快速检索定位（高亮匹配分类，Enter 直达首个匹配项，不移除任何分类 DOM）
+    const quickSearch = document.getElementById('settingsQuickSearch');
+    if (quickSearch) {
+        const applySearch = (jump = false) => {
+            const needle = quickSearch.value.trim().toLowerCase();
+            if (!needle) {
+                sections.forEach(section => {
+                    section.classList.remove('is-search-match', 'is-search-dimmed');
+                });
+                return;
+            }
+            let firstMatch = null;
+            sections.forEach(section => {
+                const haystack = `${section.dataset.settingsNavLabel || ''} ${section.textContent || ''}`.toLowerCase();
+                const matched = haystack.includes(needle);
+                section.classList.toggle('is-search-match', matched);
+                section.classList.toggle('is-search-dimmed', !matched);
+                if (matched && !firstMatch) firstMatch = section;
+            });
+            if (jump && firstMatch) {
+                goTo(firstMatch, { instant: false, focus: false, updateHash: false });
+            }
+        };
+        on(quickSearch, 'input', () => applySearch(false));
+        on(quickSearch, 'keydown', event => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                applySearch(true);
+            } else if (event.key === 'Escape' && quickSearch.value) {
+                event.stopPropagation();
+                quickSearch.value = '';
+                applySearch(false);
+            }
+        });
+        on(document, 'keydown', event => {
+            if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+            if (!visible() || event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+            event.preventDefault();
+            quickSearch.focus();
+            quickSearch.select();
+        });
+    }
+
     on(scroller, 'scroll', () => {
         queueSync(); clearTimeout(settleTimer);
-        // A quiet-scroll fallback also works on WebViews without scrollend.
         if (pendingTarget) settleTimer = setTimeout(() => { pendingTarget = null; queueSync(); }, 120);
     }, { passive: true });
     on(scroller, 'scrollend', () => {
-        // Cancelling an earlier smooth scroll may dispatch scrollend after the
-        // next click. Only settle when the latest destination has been reached.
         if (!pendingTarget || Math.abs(scroller.scrollTop - targetTop(pendingTarget)) <= 2) {
             pendingTarget = null; clearTimeout(settleTimer);
         }
         queueSync();
     });
     for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) on(scroller, event, interrupt, { passive: true });
-    on(window, 'resize', () => { interrupt(); queueSync(); });
+    on(window, 'resize', () => { refreshOffset(); interrupt(); queueSync(); });
     on(window, 'hashchange', () => { deferredHash = readHash(); queueSync(); });
-    const resizeObserver = new ResizeObserver(queueSync);
+    const resizeObserver = new ResizeObserver(() => { refreshOffset(); queueSync(); });
     resizeObserver.observe(navigation); resizeObserver.observe(panels);
     const viewObserver = new MutationObserver(() => {
         if (!visible()) { pendingTarget = null; clearTimeout(settleTimer); }
+        else refreshOffset();
         queueSync();
     });
     if (view) viewObserver.observe(view, { attributes: true, attributeFilter: ['class'] });
@@ -162,5 +208,6 @@ export function initSettingsNavigation() {
         }
     };
     on(window, 'pagehide', () => { currentNavigation?.destroy(); currentNavigation = null; }, { once: true });
+    refreshOffset();
     activate(sections[0].id); queueSync();
 }

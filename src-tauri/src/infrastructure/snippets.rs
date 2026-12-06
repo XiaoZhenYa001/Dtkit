@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
+use tauri::Manager;
 use uuid::Uuid;
 
 const FILE_NAME: &str = "snippets.json";
@@ -152,94 +153,106 @@ fn validate(draft: &mut SnippetDraft) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn search_snippets(
-    storage: tauri::State<'_, StorageManager>,
-    manager: tauri::State<'_, SnippetManager>,
+pub(crate) async fn search_snippets(
+    app: tauri::AppHandle,
     query: Option<String>,
     limit: Option<usize>,
 ) -> Result<SnippetSearchResult, String> {
-    let needle = query.unwrap_or_default().trim().to_lowercase();
-    let mut matches = load(&storage, &manager)?
-        .into_iter()
-        .filter(|item| {
-            needle.is_empty()
-                || item.title.to_lowercase().contains(&needle)
-                || item.content.to_lowercase().contains(&needle)
-                || item
-                    .tags
-                    .iter()
-                    .any(|tag| tag.to_lowercase().contains(&needle))
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = app.state::<StorageManager>();
+        let manager = app.state::<SnippetManager>();
+        let needle = query.unwrap_or_default().trim().to_lowercase();
+        let mut matches = load(&storage, &manager)?
+            .into_iter()
+            .filter(|item| {
+                needle.is_empty()
+                    || item.title.to_lowercase().contains(&needle)
+                    || item.content.to_lowercase().contains(&needle)
+                    || item
+                        .tags
+                        .iter()
+                        .any(|tag| tag.to_lowercase().contains(&needle))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        let total = matches.len();
+        matches.truncate(limit.unwrap_or(80).clamp(1, MAX_RESULTS));
+        Ok(SnippetSearchResult {
+            truncated: total > matches.len(),
+            items: matches,
+            total,
         })
-        .collect::<Vec<_>>();
-    matches.sort_by(|a, b| {
-        b.pinned
-            .cmp(&a.pinned)
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-    });
-    let total = matches.len();
-    matches.truncate(limit.unwrap_or(80).clamp(1, MAX_RESULTS));
-    Ok(SnippetSearchResult {
-        truncated: total > matches.len(),
-        items: matches,
-        total,
     })
+    .await
+    .map_err(|error| format!("搜索文本片段任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn save_snippet(
-    storage: tauri::State<'_, StorageManager>,
-    manager: tauri::State<'_, SnippetManager>,
+pub(crate) async fn save_snippet(
+    app: tauri::AppHandle,
     mut draft: SnippetDraft,
 ) -> Result<Snippet, String> {
     validate(&mut draft)?;
-    let _guard = manager
-        .write_lock
-        .lock()
-        .map_err(|_| "文本片段写入状态不可用")?;
-    let mut items = load(&storage, &manager)?;
-    let now = Utc::now().timestamp_millis();
-    let id = draft.id.unwrap_or_else(|| Uuid::new_v4().to_string());
-    if let Some(item) = items.iter_mut().find(|item| item.id == id) {
-        item.title = draft.title;
-        item.content = draft.content;
-        item.tags = draft.tags;
-        item.pinned = draft.pinned;
-        item.updated_at = now;
-    } else {
-        items.push(Snippet {
-            id: id.clone(),
-            title: draft.title,
-            content: draft.content,
-            tags: draft.tags,
-            pinned: draft.pinned,
-            created_at: now,
-            updated_at: now,
-        });
-    }
-    save(&storage, &manager, &items)?;
-    items
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| "保存文本片段失败".into())
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = app.state::<StorageManager>();
+        let manager = app.state::<SnippetManager>();
+        let _guard = manager
+            .write_lock
+            .lock()
+            .map_err(|_| "文本片段写入状态不可用")?;
+        let mut items = load(&storage, &manager)?;
+        let now = Utc::now().timestamp_millis();
+        let id = draft.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        if let Some(item) = items.iter_mut().find(|item| item.id == id) {
+            item.title = draft.title;
+            item.content = draft.content;
+            item.tags = draft.tags;
+            item.pinned = draft.pinned;
+            item.updated_at = now;
+        } else {
+            items.push(Snippet {
+                id: id.clone(),
+                title: draft.title,
+                content: draft.content,
+                tags: draft.tags,
+                pinned: draft.pinned,
+                created_at: now,
+                updated_at: now,
+            });
+        }
+        save(&storage, &manager, &items)?;
+        items
+            .into_iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| "保存文本片段失败".into())
+    })
+    .await
+    .map_err(|error| format!("保存文本片段任务异常结束: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn delete_snippet(
-    storage: tauri::State<'_, StorageManager>,
-    manager: tauri::State<'_, SnippetManager>,
-    id: String,
-) -> Result<(), String> {
-    let _guard = manager
-        .write_lock
-        .lock()
-        .map_err(|_| "文本片段写入状态不可用")?;
-    let mut items = load(&storage, &manager)?;
-    let before = items.len();
-    items.retain(|item| item.id != id);
-    if items.len() == before {
-        return Err("文本片段不存在".to_string());
-    }
-    save(&storage, &manager, &items)
+pub(crate) async fn delete_snippet(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = app.state::<StorageManager>();
+        let manager = app.state::<SnippetManager>();
+        let _guard = manager
+            .write_lock
+            .lock()
+            .map_err(|_| "文本片段写入状态不可用")?;
+        let mut items = load(&storage, &manager)?;
+        let before = items.len();
+        items.retain(|item| item.id != id);
+        if items.len() == before {
+            return Err("文本片段不存在".to_string());
+        }
+        save(&storage, &manager, &items)
+    })
+    .await
+    .map_err(|error| format!("删除文本片段任务异常结束: {error}"))?
 }
 
 #[cfg(test)]

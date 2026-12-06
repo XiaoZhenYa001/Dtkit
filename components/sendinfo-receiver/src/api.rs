@@ -268,15 +268,34 @@ async fn unpair(
     headers: HeaderMap,
     Json(req): Json<Value>,
 ) -> Result<Json<Value>> {
-    let store = app.store.lock().unwrap();
+    let mut pairing = app.pairing.lock().unwrap();
+    let mut store = app.store.lock().unwrap();
     let (device, _) = authorize(&store, &headers)?;
     if req["deviceId"] != device {
         return Err(fail("设备身份不匹配"));
     }
-    store
-        .db
-        .execute("DELETE FROM peers WHERE id=?1", [device])?;
+    revoke_peer(&mut store, &mut pairing, &device)?;
     Ok(Json(json!({"status":"revoked"})))
+}
+pub fn revoke_peer(store: &mut Store, pairing: &mut Pairing, device: &str) -> Result<()> {
+    let tx = store.db.transaction()?;
+    tx.execute("DELETE FROM peers WHERE id=?1", [device])?;
+    tx.execute("DELETE FROM peer_activity WHERE id=?1", [device])?;
+    tx.execute(
+        "UPDATE outbox SET status='cancelled',detail='设备已解除配对',updated=?2 WHERE target=?1 AND status IN ('queued','failed')",
+        params![device, now()],
+    )?;
+    tx.commit()?;
+    if pairing
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.request.device_id == device)
+    {
+        *pairing = Pairing::default();
+    }
+    // Revocation is committed; periodic cleanup can retry any remaining spool cleanup.
+    let _ = crate::outbox::cleanup(store);
+    Ok(())
 }
 struct UploadGuard {
     app: Shared,

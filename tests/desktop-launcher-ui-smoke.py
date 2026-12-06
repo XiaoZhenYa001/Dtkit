@@ -186,6 +186,72 @@ def drag_before(page, source, target):
     card(page, source).drag_to(card(page, target), target_position={"x": 3, "y": 24})
 
 
+def drag_to_pin_zone(page, source):
+    source.scroll_into_view_if_needed()
+    box = source.bounding_box()
+    x, y = box['x'] + box['width'] / 2, box['y'] + 24
+    page.mouse.move(x, y)
+    page.mouse.down()
+    try:
+        page.mouse.move(x + 12, y + 2, steps=4)
+        zone = page.locator('#pinDropZone')
+        expect(zone).to_be_visible()
+        target = zone.bounding_box()
+        x, y = target['x'] + target['width'] / 2, target['y'] + target['height'] / 2
+        page.mouse.move(x, y, steps=8)
+        page.mouse.move(x + 1, y)
+        expect(zone).to_have_class(re.compile(r'\bis-target\b'))
+    finally:
+        page.mouse.up()
+
+
+def drag_and_undo(page):
+    zone, undo = page.locator('#pinDropZone'), page.locator('#undoSpaceEdit')
+    first, second = 'Alpha.txt', 'Bravo.txt'
+    original = root_ids(page)
+    expect(zone).to_be_hidden()
+    idle(page)
+    drag_to_pin_zone(page, card(page, first))
+    expect(card(page, first, '#pinnedGrid')).to_be_visible()
+    expect(zone).to_be_hidden()
+    expect(undo).to_be_visible()
+    undo.click()
+    expect(button(page, first)).to_be_focused()
+    assert root_ids(page) == original
+    expect(undo).to_be_hidden()
+
+    drag_to_pin_zone(page, card(page, first))
+    idle(page)
+    card(page, second).drag_to(card(page, first, '#pinnedGrid'), target_position={'x': 3, 'y': 24})
+    assert page.locator('#pinnedGrid .file-name').all_text_contents() == [second, first]
+    idle(page)
+    card(page, second, '#pinnedGrid').drag_to(card(page, 'Charlie.txt'), target_position={'x': 3, 'y': 24})
+    names = page.locator('#fileGrid .file-name').all_text_contents()
+    assert names[names.index('Charlie.txt') - 1] == second
+    button(page, second).focus()
+    page.keyboard.press('Control+z')
+    expect(button(page, second, '#pinnedGrid')).to_be_focused()
+    assert page.locator('#pinnedGrid .file-name').all_text_contents() == [second, first]
+
+    # Releasing outside either lane must leave both data and feedback clean.
+    idle(page)
+    before_cancel = saved(page)
+    card(page, second, '#pinnedGrid').drag_to(page.locator('#spaceStatus'))
+    assert saved(page) == before_cancel
+    expect(zone).to_be_hidden()
+    expect(page.locator('.drop-before,.drop-after,.drop-neighbor')).to_have_count(0)
+    button(page, first, '#pinnedGrid').focus()
+    page.keyboard.press('Control+Shift+ArrowLeft')
+    assert page.locator('#pinnedGrid .file-name').all_text_contents() == [first, second]
+    page.keyboard.press('Control+z')
+    assert saved(page) == before_cancel
+    for name in (second, first):
+        idle(page)
+        drag_to_pin_zone(page, card(page, name, '#pinnedGrid'))
+    expect(page.locator('#pinnedSection')).to_be_hidden()
+    assert root_ids(page) == original
+
+
 def main():
     base, close_server = local_test_url()
     errors, page_errors = [], []
@@ -296,6 +362,7 @@ def main():
                 page.keyboard.press("Escape")
 
                 # Folder activation stays inside the panel; deep pins survive reload.
+                drag_and_undo(page)
                 button(page, "Alpha.txt").click()
                 card(page, "Alpha.txt").locator(".pin-button").click()
                 expect(card(page, "Alpha.txt", "#pinnedGrid")).to_be_visible()

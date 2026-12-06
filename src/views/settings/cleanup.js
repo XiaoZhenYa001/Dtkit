@@ -38,6 +38,7 @@ class CleanupSettings {
         this.invoke = globalThis.window?.__TAURI__?.core?.invoke || null;
         this.abortController = new AbortController();
         const { signal } = this.abortController;
+        window.addEventListener('pagehide', () => this.destroy(), { once: true, signal });
         const on = (id, event, handler) => document.getElementById(id).addEventListener(event, handler, { signal });
         on('refreshCleanupUsage', 'click', () => this.refresh());
         on('runStorageCleanup', 'click', () => this.run());
@@ -250,12 +251,22 @@ class CleanupSettings {
         if (text) text.textContent = message; else status.textContent = message;
         status.dataset.tone = tone;
     }
+
+    destroy() {
+        this.abortController?.abort();
+        this.abortController = null;
+        initializationPromise = null;
+    }
 }
 
 export function initCleanupSettings() {
-    if (!initializationPromise) initializationPromise = new CleanupSettings().init().catch(error => {
-        initializationPromise = null; throw error;
-    });
+    if (!initializationPromise) {
+        const instance = new CleanupSettings();
+        initializationPromise = instance.init().catch(error => {
+            instance.destroy();
+            throw error;
+        });
+    }
     return initializationPromise;
 }
 

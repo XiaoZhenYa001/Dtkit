@@ -1,5 +1,5 @@
 import { launcherFallbackIcon } from '../../desktop-organizer/launcher-icons.js';
-import { applyGlassSettings, mountGlassMaterial } from '../../desktop-organizer/glass-material.js';
+import { applyGlassSettings } from '../../desktop-organizer/glass-material.js';
 
 const FILES = [
     { id: 'folder', name: '项目资料', category: 'folder', is_folder: true },
@@ -45,7 +45,6 @@ export function mountSpaceSettingsPreview(root) {
     const { signal } = controller;
     let settings = {}, selected = 'plan', filter = 'all', background = 'mixed', animation = null, paintFrame = 0;
     const reduced = () => settings.reducedMotion === true || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const material = mountGlassMaterial(surface, { interactionTarget: surface, reducedMotion: reduced });
     const selectedFile = () => FILES.find(file => file.id === selected);
     const isVisible = () => !surface.hidden;
     const announce = message => { feedback.textContent = message; };
@@ -60,7 +59,7 @@ export function mountSpaceSettingsPreview(root) {
             paintFrame = 0;
             if (!isVisible()) return;
             const bounds = stage.getBoundingClientRect();
-            for (const target of surface.querySelectorAll('[data-preview-file],.space-demo-panel-heading>strong,[data-preview-search],[data-preview-filter],.space-demo-panel-footer>span')) {
+            for (const target of surface.querySelectorAll('[data-preview-file],.space-demo-file-art,.space-demo-panel-heading>strong,.space-detail-preview-search,[data-preview-filter],.space-demo-empty,.space-demo-panel-footer>span')) {
                 const rect = (target.querySelector('.space-demo-file-name') || target).getBoundingClientRect();
                 // Match the diagonal wallpaper at the label, rather than the
                 // icon's center: lower rows cross the light/dark seam earlier.
@@ -92,7 +91,7 @@ export function mountSpaceSettingsPreview(root) {
         root.querySelector('[data-preview-action="blur"]').disabled = !visible;
         if (visible && !reduced()) animation = surface.animate([{ opacity: .25, transform: 'translateY(7px) scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.75,.25,1)' });
         if (!visible) setQuickLookOpen(false);
-        renderFiles();
+        else refreshInk();
     }
     function previewFile() {
         const file = selectedFile();
@@ -167,6 +166,9 @@ export function mountSpaceSettingsPreview(root) {
     renderFiles();
     return {
         update(values) {
+            const layoutChanged = settings.windowWidth !== values.windowWidth
+                || settings.windowHeight !== values.windowHeight
+                || settings.iconSize !== values.iconSize;
             settings = { ...values };
             applyGlassSettings(surface, settings);
             surface.dataset.iconSize = settings.iconSize;
@@ -175,8 +177,8 @@ export function mountSpaceSettingsPreview(root) {
             root.querySelector('[data-preview-dimensions]').textContent = `工作区的 ${settings.windowWidth}% × ${settings.windowHeight}%`;
             root.querySelector('[data-preview-density]').textContent = `${DENSITIES[settings.iconSize] || '标准'}密度`;
             if (reduced()) animation?.cancel();
-            material.refresh(); refreshInk();
+            if (layoutChanged) refreshInk();
         },
-        destroy() { controller.abort(); resizeObserver.disconnect(); animation?.cancel(); if (paintFrame) window.cancelAnimationFrame(paintFrame); material.destroy(); }
+        destroy() { controller.abort(); resizeObserver.disconnect(); animation?.cancel(); if (paintFrame) window.cancelAnimationFrame(paintFrame); }
     };
 }

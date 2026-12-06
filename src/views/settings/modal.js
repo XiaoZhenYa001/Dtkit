@@ -182,6 +182,7 @@ function ensureConfirmController() {
     const confirmButton = document.getElementById('confirmDesktopOrganizer');
     if (!dialog || !confirmButton) return null;
 
+    const confirmAbort = new AbortController();
     confirmController = createModalController({
         dialog,
         closeTriggers: [
@@ -195,7 +196,12 @@ function ensureConfirmController() {
             resolveConfirmation = null;
         }
     });
-    confirmButton.addEventListener('click', () => confirmController.close('confirm'));
+    confirmButton.addEventListener('click', () => confirmController?.close('confirm'), { signal: confirmAbort.signal });
+    window.addEventListener('pagehide', () => {
+        confirmAbort.abort();
+        confirmController?.destroy();
+        confirmController = null;
+    }, { once: true });
     return confirmController;
 }
 

@@ -1,10 +1,10 @@
+import { invokeCommand, formatIpcError } from '../../core/ipc.js';
 import { showToast } from '../../core/utils.js';
 
 export const CURRENT_VERSION = '0.2.12';
 export const RELEASES_PAGE = 'https://github.com/XiaoZhenYa001/Dtkit/releases';
 export const LATEST_RELEASE_API = 'https://api.github.com/repos/XiaoZhenYa001/Dtkit/releases/latest';
 
-const invoke = (...args) => globalThis.window?.__TAURI__?.core?.invoke?.(...args);
 let initialized = false;
 let busy = false;
 let shouldOpenReleases = false;
@@ -50,9 +50,9 @@ export async function fetchLatestRelease(fetchImpl = globalThis.fetch, timeoutMs
 
 async function openReleases() {
     try {
-        await invoke('open_release_page');
+        await invokeCommand('open_release_page', {}, { required: true });
     } catch (error) {
-        showToast(`无法打开发布页：${error}`, 'error');
+        showToast(`无法打开发布页：${formatIpcError(error)}`, 'error');
     }
 }
 
@@ -62,6 +62,9 @@ export function initUpdateChecker() {
     const status = document.getElementById('updateCheckStatus');
     if (!button || !status) return;
     initialized = true;
+
+    const controller = new AbortController();
+    const { signal } = controller;
 
     button.addEventListener('click', async () => {
         if (shouldOpenReleases) {
@@ -91,16 +94,23 @@ export function initUpdateChecker() {
             } else {
                 status.textContent = `已是最新 v${CURRENT_VERSION}`;
                 button.textContent = '再次检查';
+                shouldOpenReleases = false;
                 showToast('当前已经是最新正式版本。', 'success');
             }
         } catch (error) {
-            status.textContent = error?.name === 'AbortError' ? '检查超时' : '暂时无法检查';
-            button.textContent = '打开发布页';
-            shouldOpenReleases = true;
-            showToast('自动检查失败，可直接打开 GitHub 发布页。', 'warning');
+            // 检查失败时允许用户直接重试，不锁死在打开发布页状态
+            status.textContent = error?.name === 'AbortError' ? '检查超时，可重试' : '暂时无法检查，可重试';
+            button.textContent = '重试检查';
+            shouldOpenReleases = false;
+            showToast('自动检查失败，请检查网络后重试。', 'warning');
         } finally {
             busy = false;
             button.disabled = false;
         }
-    });
+    }, { signal });
+
+    window.addEventListener('pagehide', () => {
+        controller.abort();
+        initialized = false;
+    }, { once: true });
 }

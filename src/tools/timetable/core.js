@@ -1,4 +1,4 @@
-import { currentWeek, dateKey, todayCourses, timeMinutes, weekDays } from './model.js';
+import { addDays, currentWeek, dateKey, todayCourses, timeMinutes, weekDays } from './model.js';
 
 export function matchesCourse(course, query = '') {
     const text = [course.name, course.room, course.teacher, course.notes].join('\n').toLocaleLowerCase();
@@ -62,6 +62,15 @@ export function nextLiveRefresh(state, now = new Date()) {
         }
     }
     return Math.max(1000, next - now.getTime() + 100);
+}
+
+export function tomorrowPreview(state, now = new Date()) {
+    const tomorrow = addDays(dateKey(now), 1);
+    const week = currentWeek(state, tomorrow);
+    if (week < 1 || week > state.semester.totalWeeks) {
+        return { date: tomorrow, week, courses: [] };
+    }
+    return { date: tomorrow, week, courses: todayCourses(state, tomorrow) };
 }
 
 export class TimetableHistory {

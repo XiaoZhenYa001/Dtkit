@@ -4,6 +4,7 @@ pub(crate) mod cleanup;
 pub(crate) mod clipboard_puzzle;
 pub(crate) mod context_menu;
 pub(crate) mod file_batch;
+pub(crate) mod fs_atomic;
 pub(crate) mod jobs;
 pub(crate) mod launch;
 #[cfg(target_os = "windows")]
@@ -20,6 +21,7 @@ pub(crate) mod resources;
 pub(crate) mod screen_color_picker;
 pub(crate) mod screenshot;
 pub(crate) mod screenshot_content;
+pub(crate) mod screenshot_pin;
 pub(crate) mod sendinfo;
 pub(crate) mod shortcuts;
 pub(crate) mod snippets;

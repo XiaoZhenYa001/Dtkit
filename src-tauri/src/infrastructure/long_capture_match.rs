@@ -10,6 +10,7 @@ use image::RgbaImage;
 #[derive(Clone, Copy)]
 struct Axis {
     vertical: bool,
+    width: usize,
     span: u32,
     across: u32,
 }
@@ -19,17 +20,22 @@ impl Axis {
         let (width, height) = image.dimensions();
         Self {
             vertical,
+            width: width as usize,
             span: if vertical { height } else { width },
             across: if vertical { width } else { height },
         }
     }
 
+    #[inline(always)]
     fn pixel(self, image: &RgbaImage, along: u32, across: u32) -> [u8; 4] {
-        if self.vertical {
-            image.get_pixel(across, along).0
+        let raw = image.as_raw();
+        let (x, y) = if self.vertical {
+            (across as usize, along as usize)
         } else {
-            image.get_pixel(along, across).0
-        }
+            (along as usize, across as usize)
+        };
+        let idx = (y * self.width + x) * 4;
+        [raw[idx], raw[idx + 1], raw[idx + 2], raw[idx + 3]]
     }
 }
 

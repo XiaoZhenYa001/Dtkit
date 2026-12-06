@@ -1,4 +1,4 @@
-import { shortcutFromKeyboardEvent } from '../views/settings/model.js';
+import { canonicalShortcutKey, shortcutFromKeyboardEvent } from '../views/settings/model.js';
 
 function notify(message, type, fallback) {
     const toast = globalThis.window?.showToast;
@@ -9,7 +9,20 @@ function notify(message, type, fallback) {
 export function targetKey(target) {
     if (target?.kind === 'palette') return 'palette';
     if (target?.kind === 'desktopSpace') return 'desktopSpace';
+    if (target?.kind === 'action') return `action:${target?.actionId || ''}`;
     return `tool:${target?.toolId || ''}`;
+}
+
+export function describeShortcutTarget(target, toolNames = {}) {
+    if (target?.kind === 'palette') return '万能命令面板';
+    if (target?.kind === 'desktopSpace') return '桌面空间';
+    if (target?.kind === 'action') {
+        if (target.actionId === 'screenshot-region') return '区域截图';
+        if (target.actionId === 'screenshot-long') return '长截图';
+        return '快捷动作';
+    }
+    const id = target?.toolId || '';
+    return toolNames[id] || id || '未知目标';
 }
 
 function displayKeys(accelerator) {
@@ -124,6 +137,17 @@ export function mountShortcutBinding(container, options) {
         if (candidate === 'Escape') { recording = false; render(); return; }
         if (!event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
             notify('系统级快捷键至少需要一个修饰键', 'error', view.hint); return;
+        }
+        const candKey = canonicalShortcutKey(candidate);
+        const conflict = bindings.find(item =>
+            targetKey(item.target) !== targetKey(target)
+            && canonicalShortcutKey(item.accelerator) === candKey,
+        );
+        if (conflict) {
+            const owner = describeShortcutTarget(conflict.target, options.toolNames);
+            lastError = `快捷键重复：${candidate} 已被「${owner}」占用`;
+            notify(lastError, 'error', view.hint);
+            return;
         }
         await save('upsert_shortcut_binding', { binding: { accelerator: candidate, target, enabled: true } }, `“${options.label}”快捷键已更新`);
     }, { signal, capture: true });

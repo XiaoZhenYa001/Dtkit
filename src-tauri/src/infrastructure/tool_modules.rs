@@ -96,22 +96,7 @@ fn persist(app: &AppHandle, disabled_tool_ids: &[String]) -> Result<(), String> 
         disabled_tool_ids: disabled_tool_ids.to_vec(),
     })
     .map_err(|error| format!("序列化工具模块配置失败: {error}"))?;
-    let temporary = path.with_extension("json.tmp");
-    let backup = path.with_extension("json.bak");
-    fs::write(&temporary, bytes).map_err(|error| format!("写入工具模块配置失败: {error}"))?;
-    if path.is_file() {
-        let _ = fs::remove_file(&backup);
-        fs::rename(&path, &backup).map_err(|error| format!("备份工具模块配置失败: {error}"))?;
-    }
-    if let Err(error) = fs::rename(&temporary, &path) {
-        if backup.is_file() {
-            let _ = fs::rename(&backup, &path);
-        }
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("提交工具模块配置失败: {error}"));
-    }
-    let _ = fs::remove_file(backup);
-    Ok(())
+    super::fs_atomic::atomic_write_synced(&path, &bytes, "工具模块配置")
 }
 
 #[tauri::command]

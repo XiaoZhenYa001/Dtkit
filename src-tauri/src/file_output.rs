@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::path_safety::validate_leaf_filename;
 
@@ -8,7 +8,7 @@ const MAX_QR_FILE_SIZE: usize = 50 * 1024 * 1024;
 const ALLOWED_QR_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "svg"];
 
 #[tauri::command]
-pub(crate) fn write_qr_code(
+pub(crate) async fn write_qr_code(
     directory: String,
     filename: String,
     data: Vec<u8>,
@@ -33,18 +33,22 @@ pub(crate) fn write_qr_code(
         return Err("二维码文件为空或超过 50 MiB 限制".to_string());
     }
 
-    let directory = Path::new(&directory);
-    fs::create_dir_all(directory).map_err(|error| format!("创建保存目录失败: {error}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let directory = PathBuf::from(&directory);
+        fs::create_dir_all(&directory).map_err(|error| format!("创建保存目录失败: {error}"))?;
 
-    let destination = directory.join(&filename);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&destination)
-        .map_err(|error| format!("创建二维码文件失败: {error}"))?;
+        let destination = directory.join(&filename);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .map_err(|error| format!("创建二维码文件失败: {error}"))?;
 
-    file.write_all(&data)
-        .map_err(|error| format!("写入二维码文件失败: {error}"))?;
+        file.write_all(&data)
+            .map_err(|error| format!("写入二维码文件失败: {error}"))?;
 
-    Ok(destination.to_string_lossy().into_owned())
+        Ok(destination.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| format!("保存二维码任务异常结束: {error}"))?
 }

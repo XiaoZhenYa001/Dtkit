@@ -44,6 +44,9 @@ def run():
             for target in [receiver.info['deviceId'],'f'*64]:receiver.admin('send',{'targets':[target],'body':'denied'},expected=400)
             receiver.admin('send',{'targets':targets,'body':'文'*32001},expected=400)
             msg=receiver.admin('send',{'targets':targets,'body':'桌面文字'*7000})
+            change={'id':msg['id'],'target':a.phone}
+            receiver.admin('outbox-change',dict(change,action='retry'),expected=409)
+            receiver.admin('outbox-change',dict(change,target=outsider.phone,action='cancel'),expected=404)
             for phone in [a,b]:
                 inbox=phone.request('/v1/inbox')['messages'];assert len(inbox)==1
                 assert inbox[0]['targetDeviceId']==phone.phone and inbox[0]['id']==msg['id']
@@ -51,6 +54,8 @@ def run():
             outsider.request('/v1/inbox/'+msg['id']+'/ack',{'status':'delivered'},expected=404)
             a.request('/v1/inbox/'+msg['id']+'/ack',{'status':'delivered'})
             a.request('/v1/inbox/'+msg['id']+'/ack',{'status':'delivered'})
+            for action in ['retry','cancel']:
+                receiver.admin('outbox-change',dict(change,action=action),expected=409)
             assert len(b.request('/v1/inbox')['messages'])==1
             # One stable file snapshot shared by both recipients, 128 MiB streamed.
             source=root/'same.bin';block=b'0123456789abcdef'*4096
@@ -81,7 +86,8 @@ def run():
             b.request('/v1/inbox/'+msg['id']+'/ack',{'status':'delivered'})
             b.request('/v1/inbox/'+sent['id']+'/ack',{'status':'failed','error':'test storage full'})
             assert b.request('/v1/inbox')['messages']==[]
-            receiver.admin('outbox-change',{'id':sent['id'],'target':b.phone,'action':'retry'})
+            retry=receiver.admin('outbox-change',{'id':sent['id'],'target':b.phone,'action':'retry'})
+            assert retry['status']=='queued'
             download(b,file_b)
             b.request('/v1/inbox/'+sent['id']+'/ack',{'status':'delivered','sha256':file_b['sha256']})
             assert not list((root/'data'/'Outgoing').glob('*.bin'))
@@ -94,8 +100,16 @@ def run():
             ui.user32.SendMessageW(ui.control(hwnd,401),0x0185,1,1)
             ui.fill(hwnd,403,'native multi-select text');ui.click(hwnd,407)
             ui.wait_for(lambda:'2 台' in ui.read(hwnd,4))
+            assert ui.read(hwnd,403)=='', 'Queued text should clear the submitted draft'
             ui.fill(hwnd,405,str(source));ui.click(hwnd,408)
             ui.wait_for(lambda:len(receiver.admin('status')['outbox'])==8)
+            ui.wait_for(lambda:ui.read(hwnd,405)=='')
+            missing=str(root/'missing.bin')
+            previous_feedback=ui.read(hwnd,4)
+            ui.fill(hwnd,405,missing);ui.click(hwnd,408)
+            ui.wait_for(lambda:ui.read(hwnd,4) not in (previous_feedback,'正在准备发送任务…'))
+            assert ui.read(hwnd,405)==missing, 'Failed preparation should preserve the selected path'
+            assert len(receiver.admin('status')['outbox'])==8
             ui.click(hwnd,406)
             picker=ui.wait_for(lambda:next((w[0] for child in ui.psutil.Process(receiver.process.pid).children() for w in ui.windows(child.pid) if w[2]=='#32770'),None))
             ui.user32.PostMessageW(picker,0x0010,0,0)

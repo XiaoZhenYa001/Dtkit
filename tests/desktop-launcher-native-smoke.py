@@ -259,6 +259,28 @@ def card(page, name, lane='#fileGrid'):
         has=page.locator('.file-name', has_text=re.compile('^' + re.escape(name) + '$')))
 
 
+def check_nested_drag(page):
+    # Keep the pointer gesture inside the WebView, including in a nested folder.
+    expect(page.locator('#filePreview')).to_be_hidden()
+    note = card(page, 'notes.txt')
+    note.hover()
+    box = note.bounding_box()
+    page.mouse.down()
+    try:
+        page.mouse.move(box['x'] + box['width'] / 2 + 14, box['y'] + box['height'] / 2, steps=4)
+        zone = page.locator('#pinDropZone')
+        expect(zone).to_be_visible()
+        target = zone.bounding_box()
+        page.mouse.move(target['x'] + target['width'] / 2, target['y'] + target['height'] / 2, steps=8)
+        expect(zone).to_have_class(re.compile(r'\bis-target\b'))
+    finally:
+        page.mouse.up()
+    expect(note.locator('.pin-button')).to_have_attribute('aria-pressed', 'true')
+    page.locator('#undoSpaceEdit').click()
+    expect(note.locator('.pin-button')).to_have_attribute('aria-pressed', 'false')
+    print('Native nested drag, drop target and undo passed', flush=True)
+
+
 def preview_in_ui(page, name):
     card(page, name).locator('button.launcher-file').click()
     page.keyboard.press('Space')
@@ -384,6 +406,7 @@ class RunState:
             page.locator('#spaceSearch').fill(fixtures.name)
             card(page, fixtures.name).locator('button.launcher-file').dblclick()
             expect(page.locator('#folderName')).to_have_text(fixtures.name)
+            check_nested_drag(page)
             preview_in_ui(page, 'notes.txt')
             expect(page.locator('#previewContent pre')).to_have_text(TEXT)
             assert page.locator('#previewContent script').count() == 0

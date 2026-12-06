@@ -1,7 +1,7 @@
 /**
  * 标签页管理组件
  */
-import appState, { createNewTabConfig, getActiveTab } from '../core/state.js';
+import appState, { createNewTabConfig } from '../core/state.js';
 import DOM from '../core/dom.js';
 
 // 回调函数引用（由主模块注入）
@@ -12,9 +12,64 @@ let onCloseTab = null;
 let onBeforeCloseTab = null;
 const closingTabs = new Set();
 let tabBarObserver = null;
+let tabBarListenersBound = false;
+let tabBarController = null;
 
 function revealActiveTab() {
     DOM.tabBar?.querySelector('.tab--active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function bindTabBarEvents() {
+    if (!DOM.tabBar || tabBarListenersBound) return;
+    tabBarListenersBound = true;
+    tabBarController = new AbortController();
+    const { signal } = tabBarController;
+
+    DOM.tabBar.addEventListener('click', event => {
+        const closeBtn = event.target.closest('.tab__close');
+        const tabEl = event.target.closest('.tab[data-tab-id]');
+        if (!tabEl) return;
+        const { tabId } = tabEl.dataset;
+        if (closeBtn) {
+            event.stopPropagation();
+            void closeTab(tabId);
+            return;
+        }
+        switchTab(tabId);
+    }, { signal });
+
+    DOM.tabBar.addEventListener('keydown', event => {
+        const tabEl = event.target.closest('.tab[data-tab-id]');
+        if (!tabEl) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+            if (event.target.closest('.tab__close')) return;
+            event.preventDefault();
+            switchTab(tabEl.dataset.tabId);
+        } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+            const index = appState.tabs.findIndex(item => item.id === tabEl.dataset.tabId);
+            if (index < 0 || appState.tabs.length < 2) return;
+            event.preventDefault();
+            const nextIndex = (index + (event.key === 'ArrowRight' ? 1 : -1) + appState.tabs.length) % appState.tabs.length;
+            switchTab(appState.tabs[nextIndex].id);
+            DOM.tabBar?.querySelector(`.tab[data-tab-id="${CSS.escape(appState.tabs[nextIndex].id)}"]`)?.focus();
+        }
+    }, { signal });
+
+    DOM.tabBar.addEventListener('mouseup', event => {
+        if (event.button !== 1 || appState.tabs.length <= 1) return;
+        const tabEl = event.target.closest('.tab[data-tab-id]');
+        if (!tabEl) return;
+        event.preventDefault();
+        void closeTab(tabEl.dataset.tabId);
+    }, { signal });
+
+    window.addEventListener('pagehide', () => {
+        tabBarObserver?.disconnect();
+        tabBarObserver = null;
+        tabBarController?.abort();
+        tabBarController = null;
+        tabBarListenersBound = false;
+    }, { once: true });
 }
 
 /**
@@ -26,7 +81,8 @@ export function setTabCallbacks(callbacks) {
     onUpdateBackForwardButtons = callbacks.onUpdateBackForwardButtons;
     onCloseTab = callbacks.onCloseTab;
     onBeforeCloseTab = callbacks.onBeforeCloseTab;
-    if (DOM.tabBar && !tabBarObserver) {
+    bindTabBarEvents();
+    if (DOM.tabBar && !tabBarObserver && typeof ResizeObserver === 'function') {
         tabBarObserver = new ResizeObserver(revealActiveTab);
         tabBarObserver.observe(DOM.tabBar);
     }
@@ -51,7 +107,7 @@ export async function closeTab(tabId) {
         if (onBeforeCloseTab && await onBeforeCloseTab(tabId) === false) return;
         const index = appState.tabs.findIndex(t => t.id === tabId);
         if (index < 0 || appState.tabs.length === 1) return;
-    
+
         appState.tabs.splice(index, 1);
         onCloseTab?.(tabId);
 
@@ -61,7 +117,9 @@ export async function closeTab(tabId) {
         } else {
             renderTabs();
         }
-    } finally { closingTabs.delete(tabId); }
+    } finally {
+        closingTabs.delete(tabId);
+    }
 }
 
 /**
@@ -69,13 +127,18 @@ export async function closeTab(tabId) {
  */
 export function switchTab(tabId) {
     appState.activeTabId = tabId;
-    const tab = appState.tabs.find(t => t.id === tabId);
-    if (tab) {
+    let activeTab = null;
+    for (const item of appState.tabs) {
+        const isCurrent = item.id === tabId;
+        item.active = isCurrent;
+        if (isCurrent) activeTab = item;
+    }
+    if (activeTab) {
         // 根据标签的 viewType 或 toolId 设置 currentView
-        if (tab.toolId) {
-            appState.currentView = tab.toolId;
+        if (activeTab.toolId) {
+            appState.currentView = activeTab.toolId;
         } else {
-            appState.currentView = tab.viewType || 'toolLibrary';
+            appState.currentView = activeTab.viewType || 'toolLibrary';
         }
     }
     renderTabs();
@@ -88,60 +151,56 @@ export function switchTab(tabId) {
  */
 export function renderTabs() {
     if (!DOM.tabBar) return;
-    
-    DOM.tabBar.innerHTML = '';
-    
+    bindTabBarEvents();
+
+    const focusedTabId = DOM.tabBar.contains(document.activeElement)
+        ? document.activeElement.closest?.('.tab[data-tab-id]')?.dataset?.tabId
+        : null;
+
+    const fragment = document.createDocumentFragment();
+    const canClose = appState.tabs.length > 1;
+
     appState.tabs.forEach(tab => {
+        const isActive = tab.id === appState.activeTabId;
         const tabEl = document.createElement('div');
-        tabEl.className = `tab ${tab.id === appState.activeTabId ? 'tab--active' : ''}`;
+        tabEl.className = isActive ? 'tab tab--active' : 'tab';
         tabEl.dataset.tabId = tab.id;
         tabEl.setAttribute('role', 'tab');
-        tabEl.setAttribute('aria-selected', String(tab.id === appState.activeTabId));
-        tabEl.tabIndex = tab.id === appState.activeTabId ? 0 : -1;
-        
+        tabEl.setAttribute('aria-selected', String(isActive));
+        tabEl.tabIndex = isActive ? 0 : -1;
+
         const label = document.createElement('div');
         label.className = 'tab__label';
-        const icon = document.createElement('span'); icon.className = 'tab__icon';
-        const glyph = document.createElement('i'); glyph.className = tab.icon; icon.append(glyph);
-        const text = document.createElement('span'); text.className = 'tab__title'; text.textContent = tab.title;
+        const icon = document.createElement('span');
+        icon.className = 'tab__icon';
+        const glyph = document.createElement('i');
+        glyph.className = tab.icon;
+        glyph.setAttribute('aria-hidden', 'true');
+        icon.append(glyph);
+        const text = document.createElement('span');
+        text.className = 'tab__title';
+        text.textContent = tab.title;
         label.append(icon, text);
         tabEl.appendChild(label);
-        
-        // 关闭按钮
+
         const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
         closeBtn.className = 'tab__close';
-        closeBtn.innerHTML = '<i class="ri-close-line"></i>';
+        closeBtn.innerHTML = '<i class="ri-close-line" aria-hidden="true"></i>';
         closeBtn.title = `关闭“${tab.title}”`;
         closeBtn.setAttribute('aria-label', `关闭“${tab.title}”`);
-        closeBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            closeTab(tab.id);
-        });
-        closeBtn.style.display = appState.tabs.length > 1 ? 'flex' : 'none';
+        closeBtn.style.display = canClose ? 'flex' : 'none';
         tabEl.appendChild(closeBtn);
-        
-        // 整个标签元素点击切换
-        tabEl.addEventListener('click', (e) => {
-            if (e.target.closest('.tab__close')) return;
-            switchTab(tab.id);
-        });
 
-        tabEl.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                switchTab(tab.id);
-            }
-        });
-        
-        // 中键点击关闭标签
-        tabEl.addEventListener('mouseup', (e) => {
-            if (e.button === 1 && appState.tabs.length > 1) {
-                e.preventDefault();
-                closeTab(tab.id);
-            }
-        });
-        
-        DOM.tabBar.appendChild(tabEl);
+        fragment.appendChild(tabEl);
     });
+
+    DOM.tabBar.replaceChildren(fragment);
+
+    if (focusedTabId) {
+        const nextFocus = DOM.tabBar.querySelector(`.tab[data-tab-id="${CSS.escape(focusedTabId)}"]`)
+            || DOM.tabBar.querySelector('.tab--active');
+        nextFocus?.focus({ preventScroll: true });
+    }
     revealActiveTab();
 }

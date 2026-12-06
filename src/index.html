@@ -181,9 +181,16 @@
                                     <p class="settings-hero-desc">让工具箱更合你的习惯。管理存储、快捷键和桌面体验。</p>
                                 </div>
                             </div>
-                            <div class="settings-hero-meta" aria-label="设置说明">
-                                <span><i class="ri-shield-check-line" aria-hidden="true"></i> 设置保存在本机</span>
-                                <span><i class="ri-information-line" aria-hidden="true"></i> 保存方式见各项提示</span>
+                            <div class="settings-hero-aside">
+                                <label class="settings-quick-search" aria-label="快速定位设置项">
+                                    <i class="ri-search-line" aria-hidden="true"></i>
+                                    <input id="settingsQuickSearch" type="search" placeholder="快速定位设置项…" autocomplete="off">
+                                    <kbd aria-hidden="true">/</kbd>
+                                </label>
+                                <div class="settings-hero-meta" aria-label="设置说明">
+                                    <span><i class="ri-shield-check-line" aria-hidden="true"></i> 设置保存在本机</span>
+                                    <span><i class="ri-information-line" aria-hidden="true"></i> 保存方式见各项提示</span>
+                                </div>
                             </div>
                         </div>
 
@@ -256,6 +263,7 @@
                                         </div>
                                         <div class="storage-root-map" aria-label="数据目录结构">
                                             <span><i class="ri-download-2-line"></i> Downloads</span>
+                                            <span><i class="ri-screenshot-2-line"></i> Screenshots</span>
                                             <span><i class="ri-tools-line"></i> Kits</span>
                                             <span><i class="ri-layout-masonry-line"></i> Whiteboards</span>
                                             <span><i class="ri-delete-bin-6-line"></i> Trash</span>
@@ -382,11 +390,14 @@
                         <section class="settings-section" id="shortcutsSection" data-settings-nav-label="快捷键" data-settings-nav-icon="ri-keyboard-box-line">
                             <div class="settings-section-header">
                                 <i class="ri-keyboard-box-line"></i>
-                                <h2 class="settings-section-title">命令面板快捷键</h2>
+                                <h2 class="settings-section-title">全局快捷键</h2>
                                 <span class="settings-section-hint">工具快捷键改在各工具内部设置</span>
                             </div>
-                            <p class="settings-shortcut-note">此处仅保留万能命令面板入口。打开任意工具后，可在内容区右侧的页面工具面板设置该工具的专属快捷键。</p>
-                            <div class="settings-section-content" id="shortcutBindings" aria-label="命令面板快捷键"></div>
+                            <p class="settings-shortcut-note">此处管理万能命令面板与桌面空间的全局快捷键。打开任意工具（如截图与标注）后，可在顶部“页面工具”面板设置该工具的专属快捷键。</p>
+                            <div class="settings-section-content" id="shortcutBindings" aria-label="全局快捷键"></div>
+                            <div class="settings-shortcut-subheading"><i class="ri-screenshot-2-line"></i><span>截图专属热键</span></div>
+                            <div class="settings-section-content settings-shortcut-actions" id="shortcutActionBindings" aria-label="截图专属热键"></div>
+                            <div class="settings-shortcut-overview" id="shortcutOverview" aria-label="已绑定快捷键总览"></div>
                             <div class="settings-shortcut-status" id="shortcutStatus" role="status">正在读取快捷键…</div>
                         </section>
 

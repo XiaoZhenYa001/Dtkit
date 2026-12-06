@@ -1,5 +1,5 @@
 /**
- * DToolBox - 桌面工具箱主应用程序
+ * DtKit - 桌面工具箱主应用程序
  * 模块化架构入口文件
  */
 import './css/tool-shortcut.css';
@@ -7,7 +7,14 @@ import './css/tool-shortcut.css';
 // ============================================
 // 导入核心模块
 // ============================================
-import appState, { createPageId, getActiveTab, syncManagedStorageLayout } from './core/state.js';
+import appState, {
+    createPageId,
+    getActiveTab,
+    syncManagedStorageLayout,
+    TOOL_CATEGORY_BADGES,
+    VIEW_BADGES
+} from './core/state.js';
+import { invokeCommand, listenTauriEvent } from './core/ipc.js';
 import { createToolPageHost, readToolWorkspace } from './core/toolPageHost.js';
 import DOM, { initDOM } from './core/dom.js';
 import { showToast } from './core/utils.js';
@@ -20,7 +27,6 @@ import { initializeMinimizeMode } from './core/minimizeMode.js';
 // 导入工具注册中心
 // ============================================
 import {
-    getAllTools,
     getTool,
     applyDisabledTools
 } from './tools/index.js';
@@ -28,7 +34,7 @@ import {
 // ============================================
 // 导入组件
 // ============================================
-import { addTab, closeTab, switchTab, renderTabs, setTabCallbacks } from './components/tabs.js';
+import { addTab, switchTab, renderTabs, setTabCallbacks } from './components/tabs.js';
 import {
     captureCurrentScrollPosition,
     getCurrentHistoryScrollTop,
@@ -41,7 +47,7 @@ import {
 // ============================================
 // 导入视图
 // ============================================
-import { renderToolLibrary, handleSearch, initSearchListener, setToolLibraryCallbacks } from './views/toolLibrary.js';
+import { renderToolLibrary, initSearchListener, setToolLibraryCallbacks } from './views/toolLibrary.js';
 import { renderFavoritesPage, updateClearFavoritesButton, initClearFavoritesListener, setFavoritesCallbacks } from './views/favorites.js';
 import { loadViewAssets } from './views/lazyAssets.js';
 
@@ -89,25 +95,19 @@ function showSettingsView(requestId) {
 function syncNavButtonState() {
     const activeTab = getActiveTab();
     let activeView = 'toolLibrary';
-    
+
     if (activeTab) {
         if (activeTab.toolId === 'password-vault') {
             activeView = 'passwords';
         } else if (activeTab.toolId === 'settings') {
             activeView = 'settings';
-        } else if (activeTab.toolId) {
-            // 工具视图，根据 viewType 保持对应导航按钮高亮
-            activeView = activeTab.viewType || 'toolLibrary';
         } else {
             activeView = activeTab.viewType || 'toolLibrary';
         }
     }
-    
+
     document.querySelectorAll('.nav-btn').forEach(btn => {
-        btn.classList.remove('nav-btn--active');
-        if (btn.dataset.view === activeView) {
-            btn.classList.add('nav-btn--active');
-        }
+        btn.classList.toggle('nav-btn--active', btn.dataset.view === activeView);
     });
 }
 
@@ -116,26 +116,26 @@ function updateContentView() {
     if (!activeTab) return;
     const requestId = ++viewRenderRequest;
 
-    toolPageHost?.hide();
+    const activeTool = activeTab.toolId && activeTab.toolId !== 'settings' ? getTool(activeTab.toolId) : null;
+    const isValidTool = Boolean(activeTool && activeTool.enabled !== false && activeTool.status !== 'planned');
+    toolPageHost?.hide(isValidTool ? activeTab.instanceId : null);
     toolPageHost?.prune();
-    
-    // 隐藏所有视图
+
+    // 隐藏所有内置视图
     DOM.toolLibraryView?.classList.remove('view--active');
     DOM.favoritesView?.classList.remove('view--active');
     DOM.settingsView?.classList.remove('view--active');
-    
+
     // 历史导航始终位于顶部，工具筛选仅在工具库中显示。
     if (DOM.searchContainer) DOM.searchContainer.hidden = true;
-    
+
     // 判断显示哪个视图
     if (activeTab.toolId === 'settings') {
         appState.currentToolId = null;
         appState.currentView = 'settings';
         showSettingsView(requestId);
-    }
-    else if (activeTab.toolId) {
-        const tool = getTool(activeTab.toolId);
-        if (tool && tool.enabled !== false && tool.status !== 'planned') {
+    } else if (activeTab.toolId) {
+        if (isValidTool) {
             toolPageHost?.show(activeTab);
             appState.currentToolId = activeTab.toolId;
         } else {
@@ -143,12 +143,10 @@ function updateContentView() {
             if (DOM.searchContainer) DOM.searchContainer.hidden = false;
             appState.currentToolId = null;
         }
-    }
-    else if (appState.currentView === 'settings') {
+    } else if (appState.currentView === 'settings') {
         appState.currentToolId = null;
         showSettingsView(requestId);
-    }
-    else if (appState.currentView === 'favorites') {
+    } else if (appState.currentView === 'favorites') {
         DOM.favoritesView?.classList.add('view--active');
         renderFavoritesPage();
         appState.currentToolId = null;
@@ -162,7 +160,7 @@ function updateContentView() {
     if (activeTab.toolId !== 'settings' && appState.currentView !== 'settings') {
         restoreCurrentScrollPosition(requestId);
     }
-    
+
     // 同步左侧导航按钮状态
     syncNavButtonState();
 }
@@ -171,25 +169,12 @@ function updateContentView() {
 // 打开工具
 // ============================================
 function getTabBadgeByView(view) {
-    const badgeMap = {
-        toolLibrary: '工作台',
-        favorites: '收藏夹',
-        settings: '设置'
-    };
-
-    return badgeMap[view] || '界面';
+    return VIEW_BADGES[view] || '界面';
 }
 
 function getTabBadgeByTool(toolId) {
     const tool = getTool(toolId);
-    const badgeMap = {
-        dev: '开发',
-        design: '设计',
-        utility: '日常',
-        other: '其他'
-    };
-
-    return badgeMap[tool?.category] || '工具';
+    return TOOL_CATEGORY_BADGES[tool?.category] || '工具';
 }
 
 async function openTool(toolId, toolName, toolIcon) {
@@ -210,10 +195,10 @@ async function openTool(toolId, toolName, toolIcon) {
     targetTab.title = `${requestedTool.name || toolName}${ordinal > 1 ? ` · ${ordinal}` : ''}`;
     targetTab.icon = requestedTool.icon || toolIcon;
     targetTab.badge = getTabBadgeByTool(toolId);
-    
+
     // 添加到历史栈（保存 toolId 和 viewType）
     recordHistoryEntry(targetTab, { toolId, viewType: targetTab.viewType, instanceId: targetTab.instanceId });
-    
+
     appState.currentView = toolId;
     renderTabs();
     updateContentView();
@@ -225,7 +210,7 @@ async function openTool(toolId, toolName, toolIcon) {
 // ============================================
 function initNavButtonListeners() {
     document.querySelectorAll('.nav-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+        btn.addEventListener('click', e => {
             const view = e.currentTarget.dataset.view;
             const toolId = e.currentTarget.dataset.tool;
 
@@ -236,13 +221,13 @@ function initNavButtonListeners() {
             }
 
             captureCurrentScrollPosition();
-            
+
             // 更新导航按钮激活状态
             document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('nav-btn--active'));
             e.currentTarget.classList.add('nav-btn--active');
-            
+
             const activeTab = getActiveTab();
-            
+
             if (view === 'toolLibrary') {
                 appState.currentView = 'toolLibrary';
                 if (activeTab) {
@@ -267,7 +252,7 @@ function initNavButtonListeners() {
                 }
             } else if (view === 'settings') {
                 const settingsTab = appState.tabs.find(t => t.toolId === 'settings');
-                
+
                 if (settingsTab) {
                     switchTab(settingsTab.id);
                 } else {
@@ -288,7 +273,7 @@ function initNavButtonListeners() {
                 }
                 return;
             }
-            
+
             renderTabs();
             updateContentView();
             updateBackForwardButtons();
@@ -318,19 +303,19 @@ function initCallbacks() {
         onBeforeCloseTab: tabId => toolPageHost?.prepareCloseTab(tabId),
         onCloseTab: tabId => toolPageHost?.prune(tabId)
     });
-    
+
     // 导航组件回调
     setNavigationCallbacks({
         onRenderTabs: renderTabs,
         onUpdateContentView: updateContentView,
         onGetTool: getTool
     });
-    
+
     // 工具库视图回调
     setToolLibraryCallbacks({
         onOpenTool: openTool
     });
-    
+
     // 收藏视图回调
     setFavoritesCallbacks({
         onOpenTool: openTool,
@@ -342,43 +327,62 @@ function initCallbacks() {
 // 初始化应用
 // ============================================
 async function initializeApp() {
-    try {
-        await syncManagedStorageLayout();
-    } catch (error) {
-        console.error('[DtKit] 文件管理目录同步失败', error);
-    }
     // 初始化 DOM 缓存
     initDOM();
-    try {
-        const disabled = await globalThis.window?.__TAURI__?.core?.invoke?.('get_tool_module_settings');
-        if (Array.isArray(disabled)) applyDisabledTools(disabled);
-    } catch (error) {
-        console.error('[DtKit] 工具模块配置同步失败', error);
+
+    // 并行同步托管存储目录与已停用工具配置，缩短冷启动阻塞时间。
+    const [storageResult, disabledResult] = await Promise.allSettled([
+        syncManagedStorageLayout(),
+        invokeCommand('get_tool_module_settings', {}, { fallback: null })
+    ]);
+    if (storageResult.status === 'rejected') {
+        console.error('[DtKit] 文件管理目录同步失败', storageResult.reason);
     }
-    toolPageHost = createToolPageHost({ contentArea: DOM.contentArea, getTool, appState,
-        onNewPage: toolId => { const tool = getTool(toolId); addTab(); openTool(toolId, tool.name, tool.icon); },
+    if (disabledResult.status === 'rejected') {
+        console.error('[DtKit] 工具模块配置同步失败', disabledResult.reason);
+    } else if (Array.isArray(disabledResult.value)) {
+        applyDisabledTools(disabledResult.value);
+    }
+
+    toolPageHost = createToolPageHost({
+        contentArea: DOM.contentArea,
+        getTool,
+        appState,
+        onNewPage: toolId => {
+            const tool = getTool(toolId);
+            if (!tool) return;
+            addTab();
+            openTool(toolId, tool.name, tool.icon);
+        },
         onRename: () => {
-            const tab = getActiveTab(); if (!tab) return;
+            const tab = getActiveTab();
+            if (!tab) return;
             const title = window.prompt('页面名称', tab.title)?.trim().slice(0, 80);
-            if (title) { tab.title = title; renderTabs(); }
+            if (title) {
+                tab.title = title;
+                renderTabs();
+            }
         }
     });
+
     const workspace = readToolWorkspace(getTool);
     if (workspace) {
-        appState.tabs = workspace.tabs; appState.activeTabId = workspace.activeTabId;
-        const tab = getActiveTab(); appState.currentView = tab.toolId || tab.viewType;
+        appState.tabs = workspace.tabs;
+        appState.activeTabId = workspace.activeTabId;
+        const tab = getActiveTab();
+        if (tab) appState.currentView = tab.toolId || tab.viewType;
         toolPageHost.restore(workspace.pages);
     }
-    
+
     // 初始化模块间回调
     initCallbacks();
-    
+
     // 渲染初始界面
     renderToolLibrary();
     renderTabs();
     updateBackForwardButtons();
     updateClearFavoritesButton();
-    
+
     // 初始化事件监听
     initNavButtonListeners();
     initNavigationListeners();
@@ -386,19 +390,23 @@ async function initializeApp() {
     initAddTabListener();
     initClearFavoritesListener();
     if (workspace) updateContentView();
+
+    const appController = new AbortController();
+    const { signal } = appController;
+
     window.addEventListener('dtkit-tool-modules-changed', () => {
         renderToolLibrary();
         renderFavoritesPage();
         toolPageHost.prune();
-    });
+    }, { signal });
     window.addEventListener('dtkit:open-tool-new-tab', event => {
         const toolId = event.detail?.toolId;
         const tool = getTool(toolId);
         if (!tool) return;
         addTab();
         openTool(tool.id, tool.name, tool.icon);
-    });
-    
+    }, { signal });
+
     // 已启用的桌面整理热区需要在设置页面尚未打开时也能工作。
     bootstrapDesktopOrganizer().catch(error => {
         console.error('[DtKit] 桌面整理启动失败', error);
@@ -412,17 +420,26 @@ async function initializeApp() {
     initializePowerLifecycle().catch(error => {
         console.error('[DtKit] 节能生命周期启动失败', error);
     });
-    const listen = window.__TAURI__?.event?.listen;
-    if (listen) listen('main-sleep-request', async event => {
+
+    listenTauriEvent('main-sleep-request', async event => {
         let ready = false;
-        try { ready = await toolPageHost.persist({ prepareSleep: true }); }
-        catch (error) { console.error('[DtKit] 休眠前保存页面失败', error); }
-        await window.__TAURI__.core.invoke('main_sleep_ready', { token: event.payload?.token, ready });
-    }).catch(error => console.error('[DtKit] 页面休眠握手不可用', error));
+        try {
+            ready = await toolPageHost.persist({ prepareSleep: true });
+        } catch (error) {
+            console.error('[DtKit] 休眠前保存页面失败', error);
+        }
+        await invokeCommand('main_sleep_ready', { token: event.payload?.token, ready }).catch(error => {
+            console.error('[DtKit] 回报休眠准备状态失败', error);
+        });
+    }, { signal });
 
     initializeMinimizeMode().catch(error => {
         console.error('[DtKit] 最小化策略同步失败', error);
     });
+
+    window.addEventListener('pagehide', () => {
+        appController.abort();
+    }, { once: true });
 }
 
 // DOM 加载完成后初始化

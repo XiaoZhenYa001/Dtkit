@@ -1,9 +1,16 @@
 /** Screenshot documents use source-image pixels, independently of editor zoom. */
 export const LIMITS = Object.freeze({ objects: 300, points: 24000, text: 2000, history: 60, historyBytes: 12 * 1024 * 1024 });
 
-const TYPES = new Set(['pen', 'rect', 'ellipse', 'line', 'arrow', 'text', 'step', 'highlight', 'mosaic', 'redact']);
+const TYPES = new Set(['pen', 'rect', 'ellipse', 'line', 'arrow', 'text', 'step', 'highlight', 'mosaic', 'blur', 'redact', 'spotlight']);
+const BACKDROPS = new Set(['none', 'sunset', 'ocean', 'forest', 'lavender', 'obsidian', 'paper']);
+const WATERMARK_MODES = new Set(['tile', 'corner']);
+const TEXT_STYLES = new Set(['plain', 'badge', 'outline']);
+const ARROW_STYLES = new Set(['open', 'filled']);
+
 const finite = (value, fallback = 0) => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 const clone = value => typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+const penBoundsCache = new WeakMap();
+
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, finite(value, min)));
 export const createId = () => globalThis.crypto?.randomUUID?.() || `mark-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -39,13 +46,32 @@ export function objectBounds(object) {
     if (object.type === 'pen') {
         const points = object.points || [];
         if (!points.length) return { x: 0, y: 0, width: 0, height: 0 };
+        const size = finite(object.size, 5);
+        const first = points[0];
+        const last = points[points.length - 1];
+        const cached = penBoundsCache.get(points);
+        if (
+            cached
+            && cached.length === points.length
+            && cached.size === size
+            && cached.firstX === first.x
+            && cached.firstY === first.y
+            && cached.lastX === last.x
+            && cached.lastY === last.y
+        ) {
+            return { ...cached.bounds };
+        }
         let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
         for (const point of points) {
-            left = Math.min(left, point.x); top = Math.min(top, point.y);
-            right = Math.max(right, point.x); bottom = Math.max(bottom, point.y);
+            if (point.x < left) left = point.x;
+            if (point.y < top) top = point.y;
+            if (point.x > right) right = point.x;
+            if (point.y > bottom) bottom = point.y;
         }
-        const pad = Math.max(0.5, finite(object.size, 5) / 2);
-        return { x: left - pad, y: top - pad, width: right - left + pad * 2, height: bottom - top + pad * 2 };
+        const pad = Math.max(0.5, size / 2);
+        const bounds = { x: left - pad, y: top - pad, width: right - left + pad * 2, height: bottom - top + pad * 2 };
+        penBoundsCache.set(points, { length: points.length, size, firstX: first.x, firstY: first.y, lastX: last.x, lastY: last.y, bounds });
+        return { ...bounds };
     }
     if (object.type === 'text') return textBounds(object);
     if (object.type === 'step') {
@@ -104,7 +130,7 @@ export function hitTestObject(object, point, tolerance = 6) {
     }
     if (object.type === 'line' || object.type === 'arrow') {
         const end = { x: object.x2, y: object.y2 };
-        return segmentDistance(point, object, end) <= padding || object.type === 'arrow' && arrowHead(object).some(head => segmentDistance(point, end, head) <= padding);
+        return segmentDistance(point, object, end) <= padding || (object.type === 'arrow' && arrowHead(object).some(head => segmentDistance(point, end, head) <= padding));
     }
     if (object.type === 'step') return Math.hypot(point.x - object.x, point.y - object.y) <= bounds.width / 2 + tolerance;
     if (object.type === 'ellipse') {
@@ -177,6 +203,24 @@ function normalizeColor(value, fallback = '#ff453a') {
     return fallback;
 }
 
+export function sanitizeFrame(frame) {
+    if (!frame || typeof frame !== 'object') return null;
+    const padding = Math.round(clamp(frame.padding ?? 0, 0, 120));
+    const backdrop = BACKDROPS.has(frame.backdrop) ? frame.backdrop : 'none';
+    const shadow = Boolean(frame.shadow);
+    if (padding === 0 && backdrop === 'none' && !shadow) return null;
+    return { padding, backdrop, shadow };
+}
+
+export function sanitizeWatermark(watermark) {
+    if (!watermark || typeof watermark !== 'object') return null;
+    const text = String(watermark.text || '').trim().slice(0, 60);
+    if (!text) return null;
+    const mode = WATERMARK_MODES.has(watermark.mode) ? watermark.mode : 'tile';
+    const opacity = clamp(watermark.opacity ?? 0.16, 0.05, 0.65);
+    return { text, mode, opacity };
+}
+
 export function sanitizeDocument(input, imageWidth, imageHeight) {
     const width = Math.max(1, Math.floor(finite(imageWidth, 1))), height = Math.max(1, Math.floor(finite(imageHeight, 1)));
     const requested = input?.crop || { x: 0, y: 0, width, height };
@@ -192,7 +236,7 @@ export function sanitizeDocument(input, imageWidth, imageHeight) {
         while (ids.has(id)) id = `mark-${objects.length}-${++duplicate}`;
         ids.add(id);
         const object = { id, type, color: normalizeColor(candidate.color, type === 'redact' ? '#1c1c1e' : '#ff453a'), size: clamp(candidate.size ?? 5, 1, 64) };
-        object.opacity = type === 'redact' || type === 'mosaic' ? 1 : clamp(candidate.opacity ?? (type === 'highlight' ? 0.3 : 1), 0.05, 1);
+        object.opacity = type === 'redact' || type === 'mosaic' || type === 'blur' || type === 'spotlight' ? 1 : clamp(candidate.opacity ?? (type === 'highlight' ? 0.3 : 1), 0.05, 1);
         if (type === 'pen') {
             const points = Array.isArray(candidate.points) ? candidate.points : [];
             object.points = [];
@@ -208,12 +252,19 @@ export function sanitizeDocument(input, imageWidth, imageHeight) {
             object.x = clamp(candidate.x, 0, width); object.y = clamp(candidate.y, 0, height);
             if (type === 'line' || type === 'arrow') {
                 object.x2 = clamp(candidate.x2, 0, width); object.y2 = clamp(candidate.y2, 0, height);
+                if (candidate.dashed) object.dashed = true;
+                if (type === 'arrow' && ARROW_STYLES.has(candidate.arrowStyle) && candidate.arrowStyle !== 'open') {
+                    object.arrowStyle = candidate.arrowStyle;
+                }
             } else if (type === 'step') {
                 object.number = Math.floor(clamp(candidate.number ?? nextStepNumber(objects), 1, 999));
             } else if (type === 'text') {
                 object.text = String(candidate.text || '').slice(0, LIMITS.text);
                 if (!object.text.trim()) continue;
                 object.fontSize = clamp(candidate.fontSize ?? Math.max(16, object.size * 4), 8, 256);
+                if (TEXT_STYLES.has(candidate.textStyle) && candidate.textStyle !== 'plain') {
+                    object.textStyle = candidate.textStyle;
+                }
                 if (Number.isFinite(candidate.width) && candidate.width > 0) object.width = clamp(candidate.width, 1, width * 2);
                 if (Number.isFinite(candidate.height) && candidate.height > 0) object.height = clamp(candidate.height, 1, height * 2);
             } else {
@@ -222,13 +273,23 @@ export function sanitizeDocument(input, imageWidth, imageHeight) {
                 object.x = clamp(box.x, 0, width); object.y = clamp(box.y, 0, height);
                 object.width = clamp(box.x + box.width, 0, width) - object.x; object.height = clamp(box.y + box.height, 0, height) - object.y;
                 object.fill = Boolean(candidate.fill);
+                if ((type === 'rect' || type === 'ellipse') && candidate.dashed) object.dashed = true;
+                if (type === 'rect' && Number.isFinite(candidate.rectRadius) && candidate.rectRadius > 0) {
+                    object.rectRadius = clamp(candidate.rectRadius, 0, 48);
+                }
                 if (type === 'mosaic') object.pixelSize = clamp(candidate.pixelSize ?? Math.max(8, object.size * 3), 4, 96);
+                if (type === 'blur') object.blurRadius = clamp(candidate.blurRadius ?? Math.max(6, object.size * 1.8), 2, 36);
                 if (!object.width || !object.height) continue;
             }
         }
         objects.push(object);
     }
-    return { objects, crop, cornerRadius: clamp(input?.cornerRadius ?? 0, 0, Math.min(crop.width, crop.height) / 2) };
+    const result = { objects, crop, cornerRadius: clamp(input?.cornerRadius ?? 0, 0, Math.min(crop.width, crop.height) / 2) };
+    const frame = sanitizeFrame(input?.frame);
+    if (frame) result.frame = frame;
+    const watermark = sanitizeWatermark(input?.watermark);
+    if (watermark) result.watermark = watermark;
+    return result;
 }
 
 function snapshot(document) {

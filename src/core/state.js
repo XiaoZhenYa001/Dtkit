@@ -2,6 +2,29 @@
  * 应用状态管理 - 单例模式
  * 所有模块共享同一个状态对象
  */
+import { invokeCommand } from './ipc.js';
+
+export const VIEW_BADGES = Object.freeze({
+    toolLibrary: '工作台',
+    favorites: '收藏夹',
+    settings: '设置'
+});
+
+export const TOOL_CATEGORY_BADGES = Object.freeze({
+    dev: '开发',
+    design: '设计',
+    utility: '日常',
+    other: '其他'
+});
+
+function readStoredFavorites() {
+    try {
+        const parsed = JSON.parse(localStorage.getItem('dtkit_favorites') || '[]');
+        return Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string' && item.length > 0) : [];
+    } catch {
+        return [];
+    }
+}
 
 // 创建默认初始标签
 function createDefaultTab() {
@@ -9,7 +32,7 @@ function createDefaultTab() {
         id: 'toolLibrary',
         title: '工具库',
         icon: 'ri-apps-2-line',
-        badge: '工作台',
+        badge: VIEW_BADGES.toolLibrary,
         toolId: null,
         viewType: 'toolLibrary', // toolLibrary | favorites | settings
         active: true,
@@ -27,7 +50,7 @@ const appState = {
     currentView: 'toolLibrary',
     currentToolId: null,
     searchQuery: '',
-    favorites: JSON.parse(localStorage.getItem('dtkit_favorites') || '[]'),
+    favorites: readStoredFavorites(),
     // 设置项
     settings: {
         downloadPath: localStorage.getItem('dtkit_downloadPath') || 'D:\\Program Files\\DtKit\\Downloads'
@@ -42,7 +65,11 @@ const appState = {
  * 保存收藏列表到 localStorage
  */
 export function saveFavorites() {
-    localStorage.setItem('dtkit_favorites', JSON.stringify(appState.favorites));
+    try {
+        localStorage.setItem('dtkit_favorites', JSON.stringify(appState.favorites));
+    } catch (error) {
+        console.warn('[DtKit] 保存收藏列表失败', error);
+    }
 }
 
 /**
@@ -50,7 +77,11 @@ export function saveFavorites() {
  */
 export function saveDownloadPath(path) {
     appState.settings.downloadPath = path;
-    localStorage.setItem('dtkit_downloadPath', path);
+    try {
+        localStorage.setItem('dtkit_downloadPath', path);
+    } catch (error) {
+        console.warn('[DtKit] 保存下载路径失败', error);
+    }
 }
 
 /**
@@ -61,9 +92,7 @@ export function getDownloadPath() {
 }
 
 export async function syncManagedStorageLayout() {
-    const invoke = globalThis.window?.__TAURI__?.core?.invoke;
-    if (!invoke) return null;
-    const layout = await invoke('get_storage_layout');
+    const layout = await invokeCommand('get_storage_layout', {}, { fallback: null });
     if (layout?.downloads) saveDownloadPath(layout.downloads);
     return layout;
 }
@@ -119,7 +148,7 @@ export function createNewTabConfig() {
         id: createPageId('tab'),
         title: '工具库',
         icon: 'ri-apps-2-line',
-        badge: '工作台',
+        badge: VIEW_BADGES.toolLibrary,
         toolId: null,
         viewType: 'toolLibrary', // toolLibrary | favorites | settings
         active: false,
@@ -137,4 +166,4 @@ export function createPageId(prefix = 'page') {
 export default appState;
 
 // 将 getDownloadPath 挂载到 window 供其他地方使用
-window.getDownloadPath = getDownloadPath;
+if (typeof window !== 'undefined') window.getDownloadPath = getDownloadPath;

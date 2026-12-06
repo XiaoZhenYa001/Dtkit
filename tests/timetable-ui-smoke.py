@@ -216,6 +216,7 @@ def run(browser, base):
     assert widget.evaluate('__ttDelays.filter(delay=>delay>0).every(delay=>delay>=1000)')
     widget.locator('#ttWidgetMode').click()
     expect(widget.locator('#ttWidgetAgenda')).to_be_visible()
+    page.wait_for_function("() => JSON.parse(localStorage.getItem('dtkit_timetable_v1')).settings.widgetMode === 'today'")
     assert stored(page)['settings']['widgetMode'] == 'today'
     widget.locator('#ttWidgetPin').click()
     expect(widget.locator('#ttWidgetPin')).to_have_attribute('aria-pressed', 'false')
@@ -293,8 +294,11 @@ def run(browser, base):
     context.close()
     print('PASS: timetable CRUD/parity/conflicts, all settings, compressed background under production CSP, JSON/CSV import preview and atomic failures, four downloads, semester archive/restore, concurrent editing, persistent reload, lightweight widget sync and quick/narrow views')
 
+class LocalTestServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+
 handler = functools.partial(QuietHandler, directory=str(ROOT / 'dist'))
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+server = LocalTestServer(('127.0.0.1', 0), handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     with sync_playwright() as playwright:

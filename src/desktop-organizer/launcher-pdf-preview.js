@@ -111,7 +111,13 @@ export function mountPdfPreview(container, dataUrl, { name = 'PDF 预览', onErr
         else if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); changePage(pageNumber + 1); }
         else if (event.key === '+' || event.key === '=') { event.preventDefault(); changeZoom(1.2); }
         else if (event.key === '-') { event.preventDefault(); changeZoom(1 / 1.2); }
+        else if (event.key === '0') { event.preventDefault(); zoom = 1; fit = false; controls(); void renderPage(); }
     }, { signal: events.signal });
+    stage.addEventListener('wheel', event => {
+        if (!event.ctrlKey && !event.metaKey) return;
+        event.preventDefault();
+        changeZoom(event.deltaY < 0 ? 1.12 : 1 / 1.12);
+    }, { passive: false, signal: events.signal });
     let observedWidth = stage.clientWidth;
     const observer = new ResizeObserver(() => {
         const width = stage.clientWidth;
@@ -126,7 +132,12 @@ export function mountPdfPreview(container, dataUrl, { name = 'PDF 预览', onErr
         try {
             const library = await pdfLibrary();
             if (disposed) return;
-            const encoded = dataUrl.slice(dataUrl.indexOf(',') + 1), bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+            const encoded = dataUrl.slice(dataUrl.indexOf(',') + 1);
+            const binary = atob(encoded);
+            const bytes = new Uint8Array(binary.length);
+            for (let index = 0; index < binary.length; index++) {
+                bytes[index] = binary.charCodeAt(index);
+            }
             if (bytes.length > 12 * 1024 * 1024) throw new Error('文件超过 12 MB 预览上限');
             worker = new library.PDFWorker();
             const resources = new URL('../pdfjs/', import.meta.url);

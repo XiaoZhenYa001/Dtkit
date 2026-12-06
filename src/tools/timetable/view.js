@@ -1,5 +1,5 @@
 import { escapeHtml as e } from '../../core/html.js';
-import { COLORS, DAYS, dateKey, weekDays, todayCourses, timeMinutes, formatWeeks, courseHighlights } from './model.js';
+import { COLORS, DAYS, currentWeek, dateKey, weekDays, todayCourses, timeMinutes, formatWeeks, courseHighlights } from './model.js';
 import { coursePalette } from './appearance.js';
 import { periodLayout, courseSegments } from './layout.js';
 import { icon } from './template.js';
@@ -97,6 +97,38 @@ export function renderGrid(container, state, week, editable = true, options = {}
             if (editable) { block.type = 'button'; block.dataset.ttAction = 'edit'; }
             column.append(block);
           }
+        }
+        if (item.date === today && week === currentWeek(state, today) && periods.length) {
+            const nowDate = new Date();
+            const minute = nowDate.getHours() * 60 + nowDate.getMinutes();
+            const firstStart = timeMinutes(periods[0].start);
+            const lastEnd = timeMinutes(periods.at(-1).end);
+            if (minute >= firstStart && minute <= lastEnd) {
+                let rowFloat = 0;
+                for (let index = 0; index < periods.length; index++) {
+                    const pStart = timeMinutes(periods[index].start);
+                    const pEnd = timeMinutes(periods[index].end);
+                    const rIndex = rowOf(index + 1) - 1;
+                    if (minute <= pEnd) {
+                        const frac = pEnd > pStart ? Math.max(0, Math.min(1, (minute - pStart) / (pEnd - pStart))) : 0;
+                        rowFloat = rIndex + frac;
+                        break;
+                    }
+                    const nextStart = periods[index + 1] ? timeMinutes(periods[index + 1].start) : lastEnd;
+                    if (minute < nextStart) {
+                        rowFloat = rIndex + 1 + Math.max(0, Math.min(1, (minute - pEnd) / Math.max(1, nextStart - pEnd))) * 0.35;
+                        break;
+                    }
+                    rowFloat = rIndex + 1;
+                }
+                const pct = Math.max(0, Math.min(100, (rowFloat / Math.max(1, rows.length)) * 100));
+                const nowLine = document.createElement('div');
+                nowLine.className = 'tt-now-line';
+                nowLine.setAttribute('aria-hidden', 'true');
+                nowLine.style.setProperty('--tt-now-offset', `${pct.toFixed(2)}%`);
+                nowLine.append(document.createElement('span'));
+                column.append(nowLine);
+            }
         }
         container.append(column);
     }

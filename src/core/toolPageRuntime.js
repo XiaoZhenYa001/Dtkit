@@ -122,9 +122,14 @@ export function installToolPageRuntime({ instanceId, toolId = null, embedded = f
         window.dispatchEvent(new CustomEvent('dtkit:power-state', { detail: { suspended: next } }));
         if (!next) for (const record of listeners) record.deliver?.();
     }
-    const markDirty = () => { dirty = true; };
+    const markDirty = event => {
+        const target = event?.target;
+        if (target?.dataset?.ephemeralInput === 'true') return;
+        dirty = true;
+    };
     document.addEventListener('input', markDirty, true);
     document.addEventListener('change', markDirty, true);
+    const onVisibilityChange = () => setSuspended(document.hidden);
     const receive = event => {
         if (!embedded || event.source !== parentWindow || event.data?.instanceId !== instanceId) return;
         if (event.data.type === 'dtkit-tool-page-lifecycle') setSuspended(event.data.suspended);
@@ -182,7 +187,9 @@ export function installToolPageRuntime({ instanceId, toolId = null, embedded = f
             for (const record of [...listeners]) record.stop();
             listeners.clear();
             document.removeEventListener('input', markDirty, true); document.removeEventListener('change', markDirty, true);
+            if (!embedded) document.removeEventListener('visibilitychange', onVisibilityChange);
             window.removeEventListener('message', receive);
+            window.removeEventListener('pagehide', runtime.dispose);
             disposing = (async () => {
                 const tool = activeTool; activeTool = null;
                 await tool?.destroy?.();
@@ -197,7 +204,7 @@ export function installToolPageRuntime({ instanceId, toolId = null, embedded = f
     };
     window.__DTKIT_TOOL_PAGE__ = runtime;
     scheduler.setSuspended(suspended);
-    if (!embedded) document.addEventListener('visibilitychange', () => setSuspended(document.hidden));
+    if (!embedded) document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', runtime.dispose, { once: true });
     return runtime;
 }

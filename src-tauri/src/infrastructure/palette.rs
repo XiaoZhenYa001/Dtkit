@@ -197,14 +197,18 @@ pub(crate) async fn search_local_files(
 
 #[tauri::command]
 pub(crate) async fn open_local_search_result(path: String) -> Result<(), String> {
-    let canonical = fs::canonicalize(&path).map_err(|_| "文件已移动或不存在".to_string())?;
-    if !is_within_common_root(&canonical, &common_search_roots()) {
-        return Err("只能打开常用目录中的搜索结果".to_string());
-    }
-    if !is_safe_to_open(&canonical) {
-        return Err("为避免意外执行程序，命令面板不能直接打开可执行文件或脚本".to_string());
-    }
-    opener::open(&canonical).map_err(|error| format!("打开失败: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let canonical = fs::canonicalize(&path).map_err(|_| "文件已移动或不存在".to_string())?;
+        if !is_within_common_root(&canonical, &common_search_roots()) {
+            return Err("只能打开常用目录中的搜索结果".to_string());
+        }
+        if !is_safe_to_open(&canonical) {
+            return Err("为避免意外执行程序，命令面板不能直接打开可执行文件或脚本".to_string());
+        }
+        opener::open(&canonical).map_err(|error| format!("打开失败: {error}"))
+    })
+    .await
+    .map_err(|error| format!("打开文件任务异常结束: {error}"))?
 }
 
 #[cfg(test)]

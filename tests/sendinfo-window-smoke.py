@@ -45,13 +45,13 @@ def windows(pid):
     return found
 
 
-def wait_for(check, seconds=25):
+def wait_for(check, seconds=25, *, message=None):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         result = check()
         if result: return result
         time.sleep(.1)
-    raise AssertionError('Timed out: ' + getattr(check, '__name__', str(check)))
+    raise AssertionError('Timed out: ' + (message or getattr(check, '__name__', str(check))))
 
 
 def memory(process):
@@ -67,6 +67,7 @@ user32.GetDlgItem.restype = wintypes.HWND
 user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.SendMessageW.restype = wintypes.LPARAM
 user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+user32.IsWindowEnabled.argtypes = [wintypes.HWND]
 
 
 def control(hwnd, identifier):
@@ -121,8 +122,37 @@ def capture(hwnd, path):
         gdi.SelectObject(memory_dc,previous);gdi.DeleteObject(bitmap);gdi.DeleteDC(memory_dc);user32.ReleaseDC(hwnd,dc)
 
 
-def run():
-    exe=ROOT/'components/sendinfo-receiver/target/release/sendinfo-receiver.exe'
+def check_paired_selection(hwnd, receiver):
+    selected_phone, selected_access = receiver.phone, receiver.access
+    receiver.pair(name='A 手机')
+    first_phone = receiver.phone
+    receiver.pair(name='Z 手机')
+    last_phone = receiver.phone
+    receiver.phone, receiver.access = selected_phone, selected_access
+
+    paired = control(hwnd,111)
+    revoke = control(hwnd,112)
+    list_count = lambda: user32.SendMessageW(paired,0x018B,0,0)  # LB_GETCOUNT
+    selection = lambda: user32.SendMessageW(paired,0x0188,0,0)  # LB_GETCURSEL
+    wait_for(lambda:list_count()==3 and not user32.IsWindowEnabled(revoke),
+             message='show three paired devices without selecting one')
+    peers = receiver.admin('status')['peers']
+    assert [peer['id'] for peer in peers] == [first_phone, selected_phone, last_phone]
+    assert user32.SendMessageW(paired,0x0186,1,0) == 1  # LB_SETCURSEL
+    user32.SendMessageW(hwnd,0x0111,(1 << 16) | 111,paired)  # WM_COMMAND / LBN_SELCHANGE
+    wait_for(lambda:user32.IsWindowEnabled(revoke), message='enable revoke after choosing a device')
+
+    receiver.admin('revoke', {'deviceId': first_phone})
+    wait_for(lambda:list_count()==2 and selection()==0 and user32.IsWindowEnabled(revoke),
+             message='preserve the selected device when its row moves')
+
+    click(hwnd,112)
+    wait_for(lambda:list_count()==1 and selection()==-1 and not user32.IsWindowEnabled(revoke),
+             message='clear the selection and disable revoke when the selected device is removed')
+    assert [peer['id'] for peer in receiver.admin('status')['peers']] == [last_phone]
+
+
+def run(exe=ROOT/'components/sendinfo-receiver/target/release/sendinfo-receiver.exe'):
     artifacts=ROOT/'tests/artifacts/sendinfo';artifacts.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='sendinfo-window-') as tmp:
         receiver=module.Receiver(exe,Path(tmp))
@@ -151,6 +181,7 @@ def run():
                 print('Native feedback:',repr(read(hwnd,4)), 'endpoint:',repr(read(hwnd,101)),flush=True)
                 raise
             invitation=json.loads(read(hwnd,104));assert invitation['fingerprint']==receiver.info['deviceId']
+            assert user32.IsWindowEnabled(control(hwnd,105)), 'Copy requires a current invitation'
             assert user32.SendMessageW(control(hwnd,106),0x0173,0,0), 'QR bitmap must exist'
             capture(hwnd,artifacts/'native-pairing.png')
             import zxingcpp
@@ -159,14 +190,20 @@ def run():
             assert decoded and json.loads(decoded.text)==invitation, 'Rendered QR must decode to the current invitation'
             # Exercise the actual approval button through signed pairing, without clipboard writes.
             original_admin=receiver.admin
+            approved_in_window = False
             def approve_in_window(path,body=None,expected=200,headers=None):
-                if path=='approve' and body['accept']:
+                nonlocal approved_in_window
+                if path=='approve' and body['accept'] and not approved_in_window:
+                    approved_in_window = True
                     wait_for(lambda:'Smoke 手机' in read(hwnd,107));click(hwnd,108)
                     wait_for(lambda:len(original_admin('status')['peers'])==1)
                     return {'ok':True}
                 return original_admin(path,body,expected,headers)
             receiver.admin=approve_in_window
-            receiver.pair();receiver.admin=original_admin
+            receiver.pair(invitation=invitation);receiver.admin=original_admin
+            wait_for(lambda:not read(hwnd,104) and not user32.IsWindowEnabled(control(hwnd,105))
+                     and not user32.SendMessageW(control(hwnd,106),0x0173,0,0),
+                     message='clear the consumed invitation and QR code, and disable copying')
             click(hwnd,12)
             original=read(hwnd,301);click(hwnd,302)
             dialog=wait_for(lambda:next((w for child in native.children() for w in windows(child.pid) if w[2]=='#32770'),None))
@@ -186,6 +223,13 @@ def run():
             long_text='L'*120000+'__END_OF_RECORD__'
             receiver.request('/v1/messages',receiver.message(body=long_text))
             wait_for(lambda:'__END_OF_RECORD__' in read(hwnd,202))
+            records_list=control(hwnd,201)
+            assert user32.SendMessageW(records_list,0x0186,1,0)==1  # LB_SETCURSEL
+            user32.SendMessageW(hwnd,0x0111,(1 << 16) | 201,records_list)  # LBN_SELCHANGE
+            wait_for(lambda:msg['body'] in read(hwnd,202))
+            receiver.request('/v1/messages',receiver.message(body='New message while reading earlier record'))
+            wait_for(lambda:user32.SendMessageW(records_list,0x0188,0,0)==2)  # LB_GETCURSEL
+            assert msg['body'] in read(hwnd,202), 'A selected record should stay open as new records arrive'
             assert not native.children()
             user32.PostMessageW(hwnd,0x0010,0,0);wait_for(lambda:not receiver.admin('status')['windowOpen'])
             assert receiver.request('/v1/messages',receiver.message(body='Received after window closed'))['status']=='delivered'
@@ -195,6 +239,7 @@ def run():
             user32.PostMessageW(tray[0][0],6002,0,0x0202)
             hwnd=wait_for(lambda:next((w[0] for w in windows(native.pid) if w[1]=='SendInfo · 手机连接'),None))
             click(hwnd,11);wait_for(lambda:'Received after window closed' in read(hwnd,202))
+            click(hwnd,10);check_paired_selection(hwnd,receiver)
             # Exit while the helper dialog is open: the owned helper must not be orphaned.
             click(hwnd,12);click(hwnd,312)
             picker=wait_for(lambda:next((child for child in native.children() if any(w[2]=='#32770' for w in windows(child.pid))),None))
@@ -208,7 +253,7 @@ def run():
             picker=wait_for(lambda:next((child for child in native.children() if any(w[2]=='#32770' for w in windows(child.pid))),None))
             receiver.process.kill();receiver.process.wait(timeout=10);picker.wait(timeout=10)
             (artifacts/'window-metrics.json').write_text(json.dumps(metrics,indent=2),encoding='utf-8')
-            print('PASS: native controls, single window, QR, approval, folder dialog, storage migration, records, tray reopen, background receiving, explicit exit')
+            print('PASS: native controls, single window, QR, approval, paired-device selection, folder dialog, storage migration, records, tray reopen, background receiving, explicit exit')
             print(json.dumps(metrics))
         finally:receiver.stop()
 

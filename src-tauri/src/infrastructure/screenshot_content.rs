@@ -1,9 +1,27 @@
 use base64::Engine;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::ImageEncoder;
 use serde::Serialize;
 use std::io::Cursor;
 
 pub(super) const MAX_SCREENSHOT_BYTES: usize = 100 * 1024 * 1024;
 const MAX_PIXELS: u64 = 40_000_000;
+
+/// Fast PNG encoding optimized for interactive screenshot capture and preview
+/// handoff (significantly faster than zlib level 6 while producing standard PNG).
+pub(super) fn encode_png_fast(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let mut png = Vec::with_capacity((image.width() as usize * image.height() as usize).min(4 * 1024 * 1024));
+    let encoder = PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub);
+    encoder
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|error| format!("编码 PNG 失败: {error}"))?;
+    Ok(png)
+}
 
 pub(super) fn png_bytes(data_url: &str) -> Result<Vec<u8>, String> {
     let encoded = data_url
@@ -158,10 +176,9 @@ pub(crate) async fn copy_screenshot_to_clipboard(
     let _work = super::launch::keep_native_work(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = png_bytes(&data_url)?;
-        decode_png(&bytes)?;
-        // Publishes native PNG and CF_DIBV5, preserving transparency for apps
-        // that support it and enabling paste in older Windows applications.
-        super::clipboard_puzzle::write_png_to_clipboard(&bytes)
+        let image = decode_png(&bytes)?;
+        // Publishes native PNG and CF_DIBV5 using a single PNG decode pass.
+        super::clipboard_puzzle::write_png_rgba_to_clipboard(&bytes, &image)
     })
     .await
     .map_err(|error| format!("复制图片任务异常结束：{error}"))?

@@ -9,7 +9,7 @@ import { exportCsv, importCsv, importJson, exportIcs, download } from './transfe
 import { linkedEnd, prepareCourseEdits, replaceArrangements } from './editor.js';
 import { attachCourseDetails } from './details.js';
 import { template } from './template.js';
-import { liveContext, nextLiveRefresh, weekOverview, TimetableHistory } from './core.js';
+import { liveContext, nextLiveRefresh, tomorrowPreview, weekOverview, TimetableHistory } from './core.js';
 import { createTimetableMotion } from './motion.js';
 import { attachEditorEnhancements } from './editorEnhancements.js';
 import { mountSegmentedControl } from '../../core/toolMotion.js';
@@ -21,7 +21,7 @@ let draftImageName = '', imageLoading = false;
 let editIds = [], hideDetails = null;
 let motion, history = new TimetableHistory(), viewMode = 'week', selectedDay = 0, searchQuery = '', gridKey = '', agendaKey = '', lastWeek = 1;
 let dialogClosing = false, panelFocus = null, scheduleFrame = null, fitFrame = null, disposeSettingsIndicator = null, panelIntent = 0;
-let refreshPending = false;
+let refreshPending = false, toastTimer = null, statsKey = '';
 
 function fitWeekGrid() {
     fitFrame = null;
@@ -57,6 +57,33 @@ function requestGridFit() {
 function notice(message = '', error = false, panel = false) {
     const node = byId(panel ? 'ttPanelNotice' : 'ttNotice');
     if (node) { node.textContent = message; node.classList.toggle('is-error', error); }
+    if (!panel) {
+        const toast = byId('ttToast');
+        if (!toast) return;
+        clearTimeout(toastTimer);
+        if (!message) {
+            toast.hidden = true;
+            toast.textContent = '';
+            toast.classList.remove('is-error');
+            return;
+        }
+        toast.textContent = message;
+        toast.classList.toggle('is-error', error);
+        toast.hidden = false;
+        toastTimer = setTimeout(() => {
+            toastTimer = null;
+            const current = byId('ttToast');
+            if (current) current.hidden = true;
+        }, 2800);
+    }
+}
+function applyCourseSwatches(container) {
+    if (!container) return;
+    container.querySelectorAll('.tt-list-swatch[data-swatch]').forEach(el => {
+        const raw = el.dataset.swatch || 'blue';
+        const hex = /^#[a-f\d]{6}$/i.test(raw) ? raw : COLOR_HEX[raw] || COLOR_HEX.blue;
+        el.style.setProperty('--swatch', hex);
+    });
 }
 function clampWeek(week) { return Math.max(1, Math.min(state.semester.totalWeeks, week)); }
 function render({ animate = true } = {}) {
@@ -67,10 +94,21 @@ function render({ animate = true } = {}) {
     byId('ttSemesterTitle').textContent = `${state.semester.name} · ${actual < 1 ? '尚未开学' : actual > state.semester.totalWeeks ? '学期已结束' : `第 ${actual} 周`} · 共 ${state.semester.totalWeeks} 周`;
     byId('ttLiveBadge').textContent = context.label;
     byId('ttLiveSummary').textContent = context.course?.name || context.label;
-    byId('ttLiveDetail').textContent = `${context.detail}${context.remainingMinutes ? ` · ${context.phase === 'current' ? '距下课' : '距上课'} ${context.remainingMinutes} 分钟` : ''}`;
+    let liveDetailText = `${context.detail}${context.remainingMinutes ? ` · ${context.phase === 'current' ? '距下课' : '距上课'} ${context.remainingMinutes} 分钟` : ''}`;
+    if (context.phase === 'done' || context.phase === 'empty') {
+        const tm = tomorrowPreview(state);
+        if (tm.courses.length) {
+            liveDetailText = `明日 ${tm.courses.length} 堂课 · 首节「${tm.courses[0].name}」${tm.courses[0].room ? ` (${tm.courses[0].room})` : ''}`;
+        }
+    }
+    byId('ttLiveDetail').textContent = liveDetailText;
     byId('ttLiveProgress').style.width = `${Math.round(context.progress * 100)}%`;
     byId('ttLiveBadge').closest('.tt-live').dataset.phase = context.phase;
-    byId('ttWeekStats').innerHTML = `<span class="tt-stat"><strong>${overview.subjects}</strong><small>门课程</small></span><span class="tt-stat"><strong>${overview.periods}</strong><small>节课</small></span><span class="tt-stat"><strong>${Math.round(overview.minutes / 60 * 10) / 10}</strong><small>小时</small></span><span class="tt-stat"><strong>${overview.days}</strong><small>个上课日</small></span>`;
+    const nextStatsKey = `${overview.subjects}:${overview.periods}:${overview.minutes}:${overview.days}`;
+    if (statsKey !== nextStatsKey) {
+        statsKey = nextStatsKey;
+        byId('ttWeekStats').innerHTML = `<span class="tt-stat"><strong>${overview.subjects}</strong><small>门课程</small></span><span class="tt-stat"><strong>${overview.periods}</strong><small>节课</small></span><span class="tt-stat"><strong>${Math.round(overview.minutes / 60 * 10) / 10}</strong><small>小时</small></span><span class="tt-stat"><strong>${overview.days}</strong><small>个上课日</small></span>`;
+    }
     byId('ttSearchHint').hidden = !searchQuery;
     byId('ttSearchHint').textContent = overview.arrangements ? `本周匹配 ${overview.arrangements} 条安排 · 周视图淡化其他课程，日程仅显示匹配内容` : '本周没有匹配的课程，试试课程名、教师或教室。';
     byId('ttSearchClear').hidden = !searchQuery;
@@ -231,16 +269,37 @@ async function commit(mutate, close = true, revision = panelRevision, label = '�
     const before = structuredClone(state);
     busy = true;
     const buttons = [...byId('ttDialog').querySelectorAll('button')]; buttons.forEach(button => { button.disabled = true; });
+    let saved = false;
     try {
         const result = await updateState(mutate, revision);
         if (ticket !== generation) return false;
-        state = result; panelRevision = state.revision; history.record(before, result, label); render();
-        if (close && intent === panelIntent && byId('ttDialog').open) { dialogClosing = true; await motion.close(byId('ttDialog')); }
+        saved = true;
+        state = result; panelRevision = state.revision; history.record(before, result, label);
+        notice('已保存课表。');
+        render();
+    } catch (error) {
+        if (ticket === generation) notice(error.message, true, true);
+        return false;
+    } finally {
+        if (ticket === generation) {
+            busy = false;
+            if (!saved || !close) buttons.forEach(button => { button.disabled = false; });
+            if (refreshPending) refresh();
+        }
+    }
+    if (close && intent === panelIntent && byId('ttDialog').open) {
+        dialogClosing = true;
+        await motion.close(byId('ttDialog'));
         if (ticket !== generation) return false;
-        if (intent === panelIntent) { dialogClosing = false; if (close && panelFocus?.isConnected) panelFocus.focus({ preventScroll: true }); }
-        notice('已保存课表。'); return true;
-    } catch (error) { if (ticket === generation) notice(error.message, true, true); return false; }
-    finally { if (ticket === generation) { busy = false; buttons.forEach(button => { button.disabled = false; }); if (refreshPending) refresh(); else render({ animate: false }); } }
+        if (intent === panelIntent) {
+            dialogClosing = false;
+            if (panelFocus?.isConnected) panelFocus.focus({ preventScroll: true });
+            render({ animate: false });
+        }
+    } else if (!close && ticket === generation) {
+        render({ animate: false });
+    }
+    return true;
 }
 
 async function travelHistory(direction) {
@@ -347,6 +406,25 @@ function setLocalPanelOpen(open, restoreFocus = true) {
     else if (restoreFocus) byId('ttToolsToggle').focus();
 }
 function perform(event) {
+    const bell = event.target.closest('[data-tt-bell]');
+    if (bell && state && !busy) {
+        const key = bell.dataset.ttBell;
+        const presets = {
+            standard: { count: 12, start: '08:00', duration: 45, rest: 10 },
+            university: { count: 12, start: '08:00', duration: 50, rest: 10 },
+            compact: { count: 12, start: '08:00', duration: 40, rest: 5 },
+        };
+        const preset = presets[key];
+        if (preset) {
+            if (byId('ttPeriodCount')) byId('ttPeriodCount').value = String(preset.count);
+            if (byId('ttFirstTime')) byId('ttFirstTime').value = preset.start;
+            if (byId('ttDuration')) byId('ttDuration').value = String(preset.duration);
+            if (byId('ttRest')) byId('ttRest').value = String(preset.rest);
+            byId('ttPeriodRows').innerHTML = periodRows(generatePeriods(preset.count, preset.start, preset.duration, preset.rest));
+            notice('已应用作息预设，可继续逐节调整。', false, true);
+        }
+        return;
+    }
     const button = event.target.closest('[data-tt-action]'); if (!button || button.disabled || busy) return;
     const action = button.dataset.ttAction;
     if (action === 'toggle-tools') { setLocalPanelOpen(byId('ttToolsToggle').getAttribute('aria-expanded') !== 'true'); return; }
@@ -366,7 +444,12 @@ async function performAction(action, button = { dataset: {} }) {
         else if (action === 'select-day' || action === 'day') { selectedDay = Number(button.dataset.day || button.dataset.ttDay) || 0; render(); }
         else if (action === 'clear-search') { searchQuery = ''; byId('ttSearch').value = ''; render(); byId('ttSearch').focus(); }
         else if (action === 'toggle-weekend') await commit(data => { data.settings.showWeekend = !data.settings.showWeekend; }, false, state.revision, '切换周末显示');
-        else if (action === 'help') openPanel('课表使用帮助', `<div class="tt-dialog-body"><p class="tt-hint">周视图看全局，日程按天查看。搜索课程、教师或教室时，周视图保留原位置并淡化其他课程。</p><div class="tt-shortcuts"><p><kbd>N</kbd> 添加课程　<kbd>/</kbd> 搜索</p><p><kbd>←</kbd> / <kbd>→</kbd> 切换周次　<kbd>T</kbd> 回到本周</p><p><kbd>Ctrl Z</kbd> 撤销　<kbd>Ctrl Shift Z</kbd> 重做</p><p><kbd>Esc</kbd> 关闭面板　<kbd>Ctrl Enter</kbd> 保存表单</p></div><p class="tt-hint">输入框内保留文字编辑快捷键。课表修改最多可撤销 12 步；其他窗口保存后会重置撤销记录，避免覆盖新内容。</p></div>`);
+        else if (action === 'help') openPanel('课表使用帮助', `<div class="tt-dialog-body"><p class="tt-hint">周视图看全局，日程按天查看。搜索课程、教师或教室时，周视图保留原位置并淡化其他课程。</p><div class="tt-shortcuts"><p><kbd>N</kbd> 添加课程　<kbd>/</kbd> <kbd>Ctrl F</kbd> 搜索</p><p><kbd>←</kbd> / <kbd>→</kbd> 切换周次　<kbd>T</kbd> 回到本周　<kbd>W</kbd> 切换周/日程</p><p><kbd>Ctrl Z</kbd> 撤销　<kbd>Ctrl Shift Z</kbd> 重做</p><p><kbd>Esc</kbd> 关闭面板　<kbd>Ctrl Enter</kbd> 保存表单</p></div><p class="tt-hint">输入框内保留文字编辑快捷键。课表修改最多可撤销 12 步；其他窗口保存后会重置撤销记录，避免覆盖新内容。</p></div>`);
+        else if (action === 'live-focus') {
+            const context = liveContext(state);
+            if (context.course) editCourse(context.course);
+            else editCourse();
+        }
         else if (action === 'settings') settings();
         else if (action === 'transfer') { settings(); showTab('transfer'); }
         else if (action === 'settings-tab') showTab(button.dataset.tab);
@@ -380,7 +463,10 @@ async function performAction(action, button = { dataset: {} }) {
         else if (action === 'add-cell') editCourse({ day: Number(button.dataset.day), start: Number(button.dataset.period), end: Number(button.dataset.period), weeks: Array.from({ length: state.semester.totalWeeks }, (_, index) => index + 1) });
         else if (action === 'edit' || action === 'duplicate') editCourse(state.semester.courses.find(course => course.id === id), action === 'duplicate');
         else if (action === 'edit-group') editGroup(id);
-        else if (action === 'manage') openPanel('管理课程', `<div class="tt-dialog-body"><input id="ttCourseSearch" class="tt-search" type="search" aria-label="搜索课程" placeholder="搜索课程名、教室或教师"><div id="ttCourseList" class="tt-course-list">${courseList(state)}</div><p id="ttPanelNotice" class="tt-notice" role="alert"></p></div><footer class="tt-dialog-actions"><button class="tt-button tt-button--primary" type="button" data-tt-action="add">添加课程</button></footer>`);
+        else if (action === 'manage') {
+            openPanel('管理课程', `<div class="tt-dialog-body"><input id="ttCourseSearch" class="tt-search" type="search" aria-label="搜索课程" placeholder="搜索课程名、教室或教师"><div id="ttCourseList" class="tt-course-list">${courseList(state)}</div><p id="ttPanelNotice" class="tt-notice" role="alert"></p></div><footer class="tt-dialog-actions"><button class="tt-button tt-button--primary" type="button" data-tt-action="add">添加课程</button></footer>`);
+            applyCourseSwatches(byId('ttCourseList'));
+        }
         else if (['previous', 'next', 'today'].includes(action)) { followCurrent = action === 'today'; selectedWeek = followCurrent ? clampWeek(currentWeek(state)) : clampWeek(selectedWeek + (action === 'next' ? 1 : -1)); render(); }
         else if (action === 'generate-periods') {
             byId('ttPeriodRows').innerHTML = periodRows(generatePeriods(Number(byId('ttPeriodCount').value), byId('ttFirstTime').value, Number(byId('ttDuration').value), Number(byId('ttRest').value))); notice('已生成，可继续逐节调整。', false, true);
@@ -438,12 +524,15 @@ function init() {
             return;
         }
         if (event.key === 'Escape' && byId('ttToolsToggle').getAttribute('aria-expanded') === 'true') { event.preventDefault(); event.stopPropagation(); setLocalPanelOpen(false); return; }
+        if (modifier && key === 'f') { event.preventDefault(); byId('ttSearch')?.focus(); return; }
         if (editing || event.altKey) return;
         if (modifier && key === 'z') { event.preventDefault(); travelHistory(event.shiftKey ? 'redo' : 'undo'); }
         else if (modifier && key === 'y') { event.preventDefault(); travelHistory('redo'); }
         else if (!modifier && key === 'n') { event.preventDefault(); editCourse(); }
         else if (!modifier && (key === '/' || key === 'f')) { event.preventDefault(); byId('ttSearch').focus(); }
         else if (!modifier && key === 't') { event.preventDefault(); performAction('today'); }
+        else if (!modifier && key === 'w') { event.preventDefault(); performAction(viewMode === 'week' ? 'view-agenda' : 'view-week'); }
+        else if (!modifier && event.key === '?') { event.preventDefault(); performAction('help'); }
         else if (!modifier && ['ArrowLeft', 'ArrowRight'].includes(event.key) && !event.target.closest('.tt-view-switch,#ttDayPicker')) { event.preventDefault(); performAction(event.key === 'ArrowLeft' ? 'previous' : 'next'); }
     }, { signal, capture: true });
     root.addEventListener('click', perform, { signal }); root.addEventListener('submit', submit, { signal });
@@ -451,8 +540,11 @@ function init() {
     attachEditorEnhancements(byId('ttDialogContent'), () => state, { signal });
     root.addEventListener('input', event => {
         if (event.target.id === 'ttSearch') {
-            searchQuery = event.target.value.trim(); cancelAnimationFrame(scheduleFrame); scheduleFrame = requestAnimationFrame(() => { scheduleFrame = null; render(); });
-        } else if (event.target.id === 'ttCourseSearch') byId('ttCourseList').innerHTML = courseList(state, event.target.value);
+            searchQuery = event.target.value.trim(); cancelAnimationFrame(scheduleFrame); scheduleFrame = requestAnimationFrame(() => { scheduleFrame = null; render({ animate: false }); });
+        } else if (event.target.id === 'ttCourseSearch') {
+            byId('ttCourseList').innerHTML = courseList(state, event.target.value);
+            applyCourseSwatches(byId('ttCourseList'));
+        }
         else if (event.target.id === 'ttCourseCustomColor') root.querySelector('[name="ttCourseColor"][value="custom"]').checked = true;
         else if (['ttBackgroundDim', 'ttBackgroundFit', 'ttBackground', 'ttDensity'].includes(event.target.id)) previewAppearance();
     }, { signal });
@@ -484,7 +576,7 @@ function init() {
         byId('ttGrid').innerHTML = '<div class="tt-error-state"><strong>暂时无法读取课表</strong><p>原数据已保留，可以导出原始文件进行恢复。</p><button class="tt-button" type="button" data-tt-action="export-raw">导出原始数据</button></div>';
     }
 }
-function destroy() { generation++; controller?.abort(); controller = null; motion?.dispose(); motion = null; disposeSettingsIndicator?.(); disposeSettingsIndicator = null; clearTimeout(timer); cancelAnimationFrame(scheduleFrame); scheduleFrame = null; cancelAnimationFrame(fitFrame); fitFrame = null; state = null; busy = false; suspended = false; refreshPending = false; imported = null; byId('ttDialog')?.close(); }
+function destroy() { generation++; controller?.abort(); controller = null; motion?.dispose(); motion = null; disposeSettingsIndicator?.(); disposeSettingsIndicator = null; clearTimeout(timer); clearTimeout(toastTimer); toastTimer = null; statsKey = ''; cancelAnimationFrame(scheduleFrame); scheduleFrame = null; cancelAnimationFrame(fitFrame); fitFrame = null; state = null; busy = false; suspended = false; refreshPending = false; imported = null; byId('ttDialog')?.close(); }
 
 function capturePanelDraft() {
     const dialog = byId('ttDialog'), form = dialog?.querySelector('form');
@@ -548,9 +640,10 @@ registerTool({ id: 'timetable', name: '课表', icon: 'ri-calendar-line', colorC
             { id: 'import', label: '导入课表', icon: 'ri-upload-2-line' },
             { id: 'manage', label: '管理课程', icon: 'ri-calendar-line' },
             { id: 'settings', label: '课表设置', icon: 'ri-settings-3-line' },
+            { id: 'widget-open', label: '桌面小部件', icon: 'ri-apps-2-line' },
             { id: 'transfer', label: '导入与导出', icon: 'ri-download-2-line' }
         ] : [{ id: 'export-raw', label: '导出原始数据', icon: 'ri-download-2-line' }] }),
-    runPageAction: action => { if (['import', 'manage', 'settings', 'transfer', 'export-raw'].includes(action)) return performAction(action); },
+    runPageAction: action => { if (['import', 'manage', 'settings', 'widget-open', 'transfer', 'export-raw'].includes(action)) return performAction(action); },
     serialize: () => ({ version: 2, selectedWeek, followCurrent, viewMode, selectedDay, searchQuery, panelDraft: capturePanelDraft() }),
     restore: snapshot => { if (state && snapshot && Number.isInteger(snapshot.selectedWeek)) {
         selectedWeek = clampWeek(snapshot.selectedWeek); followCurrent = Boolean(snapshot.followCurrent);

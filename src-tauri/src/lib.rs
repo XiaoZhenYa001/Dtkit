@@ -1,10 +1,4 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufReader, Read};
-use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -13,13 +7,17 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
-// 桌面整理模块
+// 桌面整理与基础命令模块
 mod alarm_scheduler;
+mod commands;
 mod desktop;
 mod file_output;
 mod infrastructure;
 mod path_safety;
 mod system_actions;
+
+use commands::files::{open_audio_folder, open_file, open_file_location, scan_audio_files};
+use commands::hash::{calculate_file_hash, calculate_text_hash};
 
 use alarm_scheduler::{
     ack_missed_alarm_triggers, create_quick_countdown, stop_background_alarm_audio,
@@ -84,9 +82,16 @@ use infrastructure::screen_color_picker::{
 };
 use infrastructure::screenshot::{
     cancel_screen_region_capture, finish_screen_region_capture, get_screen_region_capture,
-    save_annotated_screenshot, start_screen_region_capture, ScreenRegionCaptureManager,
+    get_screen_region_capture_bytes, get_screen_region_capture_meta, save_annotated_screenshot,
+    save_exported_screenshot, show_screen_region_overlay, start_screen_region_capture,
+    ScreenRegionCaptureManager,
 };
 use infrastructure::screenshot_content::{copy_screenshot_to_clipboard, recognize_screenshot_text};
+use infrastructure::screenshot_pin::{
+    close_screenshot_pin, get_screenshot_pin_data, pin_screenshot,
+    set_screenshot_pin_always_on_top, set_screenshot_pin_opacity, set_screenshot_pin_size,
+    ScreenshotPinManager,
+};
 use infrastructure::shortcuts::{
     get_shortcut_bindings, handle_shortcut, remove_shortcut_binding, replace_shortcut_bindings,
     upsert_shortcut_binding, ShortcutRegistry,
@@ -467,324 +472,6 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-// 哈希计算相关
-use md5::Md5;
-use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha512};
-
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
-// ============================================
-// 哈希计算相关命令
-// ============================================
-
-/// 计算文本的哈希值
-#[tauri::command]
-fn calculate_text_hash(
-    text: String,
-    algorithms: Vec<String>,
-    uppercase: bool,
-) -> Result<HashMap<String, String>, String> {
-    let mut results = HashMap::new();
-    let bytes = text.as_bytes();
-
-    for algo in algorithms {
-        let hash = match algo.to_lowercase().as_str() {
-            "md5" => {
-                let mut hasher = Md5::new();
-                hasher.update(bytes);
-                hex::encode(hasher.finalize())
-            }
-            "sha1" | "sha-1" => {
-                let mut hasher = Sha1::new();
-                hasher.update(bytes);
-                hex::encode(hasher.finalize())
-            }
-            "sha256" | "sha-256" => {
-                let mut hasher = Sha256::new();
-                hasher.update(bytes);
-                hex::encode(hasher.finalize())
-            }
-            "sha512" | "sha-512" => {
-                let mut hasher = Sha512::new();
-                hasher.update(bytes);
-                hex::encode(hasher.finalize())
-            }
-            _ => continue,
-        };
-
-        let hash = if uppercase { hash.to_uppercase() } else { hash };
-        results.insert(algo, hash);
-    }
-
-    Ok(results)
-}
-
-/// 计算文件的哈希值（支持大文件流式处理）
-#[tauri::command]
-async fn calculate_file_hash(
-    app: AppHandle,
-    file_path: String,
-    algorithms: Vec<String>,
-    uppercase: bool,
-    task_id: String,
-) -> Result<HashMap<String, String>, String> {
-    let path = Path::new(&file_path);
-    if !path.exists() {
-        return Err("文件不存在".to_string());
-    }
-
-    let file = File::open(path).map_err(|e| format!("无法打开文件: {}", e))?;
-    let file_size = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut reader = BufReader::new(file);
-
-    // 初始化所有需要的 hasher
-    let mut md5_hasher: Option<Md5> = None;
-    let mut sha1_hasher: Option<Sha1> = None;
-    let mut sha256_hasher: Option<Sha256> = None;
-    let mut sha512_hasher: Option<Sha512> = None;
-
-    for algo in &algorithms {
-        match algo.to_lowercase().as_str() {
-            "md5" => md5_hasher = Some(Md5::new()),
-            "sha1" | "sha-1" => sha1_hasher = Some(Sha1::new()),
-            "sha256" | "sha-256" => sha256_hasher = Some(Sha256::new()),
-            "sha512" | "sha-512" => sha512_hasher = Some(Sha512::new()),
-            _ => {}
-        }
-    }
-
-    // 流式读取文件
-    let mut buffer = [0u8; 65536]; // 64KB 缓冲区
-    let mut total_read: u64 = 0;
-    let mut last_progress: u64 = 0;
-
-    loop {
-        let bytes_read = reader
-            .read(&mut buffer)
-            .map_err(|e| format!("读取文件失败: {}", e))?;
-        if bytes_read == 0 {
-            break;
-        }
-
-        let chunk = &buffer[..bytes_read];
-
-        // 更新所有 hasher
-        if let Some(ref mut h) = md5_hasher {
-            h.update(chunk);
-        }
-        if let Some(ref mut h) = sha1_hasher {
-            h.update(chunk);
-        }
-        if let Some(ref mut h) = sha256_hasher {
-            h.update(chunk);
-        }
-        if let Some(ref mut h) = sha512_hasher {
-            h.update(chunk);
-        }
-
-        total_read += bytes_read as u64;
-
-        // 每 1MB 发送一次进度更新
-        if total_read - last_progress > 1048576 || total_read == file_size {
-            let progress = if file_size > 0 {
-                (total_read as f64 / file_size as f64) * 100.0
-            } else {
-                100.0
-            };
-            let _ = app.emit(
-                "hash-progress",
-                serde_json::json!({
-                    "taskId": task_id,
-                    "progress": progress,
-                    "bytesProcessed": total_read,
-                    "totalBytes": file_size
-                }),
-            );
-            last_progress = total_read;
-        }
-    }
-
-    // 收集结果
-    let mut results = HashMap::new();
-
-    for algo in algorithms {
-        let hash = match algo.to_lowercase().as_str() {
-            "md5" => md5_hasher.take().map(|h| hex::encode(h.finalize())),
-            "sha1" | "sha-1" => sha1_hasher.take().map(|h| hex::encode(h.finalize())),
-            "sha256" | "sha-256" => sha256_hasher.take().map(|h| hex::encode(h.finalize())),
-            "sha512" | "sha-512" => sha512_hasher.take().map(|h| hex::encode(h.finalize())),
-            _ => None,
-        };
-
-        if let Some(h) = hash {
-            let h = if uppercase { h.to_uppercase() } else { h };
-            results.insert(algo, h);
-        }
-    }
-
-    Ok(results)
-}
-
-// ============================================
-// 闹钟音频文件管理
-// ============================================
-
-#[derive(Serialize, Deserialize)]
-struct AudioFileInfo {
-    name: String,
-    path: String,
-    size: u64,
-}
-
-/// 扫描托管数据目录中的 Kits/Alarm 音频文件夹
-#[tauri::command]
-fn scan_audio_files(app: AppHandle) -> Result<Vec<AudioFileInfo>, String> {
-    let alarms = app.state::<AlarmScheduler>();
-    let _guard = alarms.migration_guard()?;
-    let audio_dir = app.state::<StorageManager>().layout()?.kits.join("Alarm");
-
-    if let Err(error) = infrastructure::alarm_tones::ensure_builtin_tones(&audio_dir) {
-        // A read-only directory may still contain playable user-provided audio.
-        eprintln!("[Alarm] 内置提示音不可写: {error}");
-    }
-
-    let mut audio_files = Vec::new();
-
-    // 支持的音频格式
-    let supported_extensions = ["wav", "mp3", "ogg", "m4a"];
-
-    // 读取目录
-    let entries = fs::read_dir(&audio_dir).map_err(|e| format!("读取音频目录失败: {}", e))?;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-
-        // 只处理文件
-        if path.is_file() {
-            if let Some(ext) = path.extension() {
-                let extension = ext.to_string_lossy().to_ascii_lowercase();
-
-                // 检查是否为支持的音频格式
-                if supported_extensions.contains(&extension.as_str()) {
-                    let metadata = entry
-                        .metadata()
-                        .map_err(|e| format!("读取文件元数据失败: {}", e))?;
-
-                    let file_name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("未知文件")
-                        .to_string();
-
-                    audio_files.push(AudioFileInfo {
-                        name: file_name,
-                        path: path.to_string_lossy().to_string(),
-                        size: metadata.len(),
-                    });
-                }
-            }
-        }
-    }
-
-    // 按文件名排序
-    audio_files.sort_by(|a, b| a.name.cmp(&b.name));
-
-    Ok(audio_files)
-}
-
-/// 打开音频文件夹
-#[tauri::command]
-fn open_audio_folder(app: AppHandle) -> Result<(), String> {
-    let audio_dir = app.state::<StorageManager>().layout()?.kits.join("Alarm");
-
-    // 如果目录不存在，创建它
-    if !audio_dir.exists() {
-        fs::create_dir_all(&audio_dir).map_err(|e| format!("创建音频目录失败: {}", e))?;
-    }
-
-    // 使用Windows资源管理器打开文件夹
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer")
-            .arg(audio_dir.to_string_lossy().to_string())
-            .spawn()
-            .map_err(|e| format!("打开文件夹失败: {}", e))?;
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        return Err("此功能仅支持Windows系统".to_string());
-    }
-
-    Ok(())
-}
-
-/// 打开文件所在目录
-#[tauri::command]
-fn open_file_location(path: String) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer")
-            .args(["/select,", &path])
-            .spawn()
-            .map_err(|e| format!("打开目录失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .args(["-R", &path])
-            .spawn()
-            .map_err(|e| format!("打开目录失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(parent) = Path::new(&path).parent() {
-            Command::new("xdg-open")
-                .arg(parent)
-                .spawn()
-                .map_err(|e| format!("打开目录失败: {}", e))?;
-        }
-    }
-
-    Ok(())
-}
-
-/// 打开文件
-#[tauri::command]
-fn open_file(path: String) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/C", "start", "", &path])
-            .spawn()
-            .map_err(|e| format!("打开文件失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(&path)
-            .spawn()
-            .map_err(|e| format!("打开文件失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        Command::new("xdg-open")
-            .arg(&path)
-            .spawn()
-            .map_err(|e| format!("打开文件失败: {}", e))?;
-    }
-
-    Ok(())
-}
-
 // 桌面整理热区监听启动命令
 #[tauri::command]
 fn start_hotzone_monitor(app: AppHandle) -> Result<(), String> {
@@ -971,6 +658,7 @@ pub fn run() {
         .manage(QuickHostManager::default())
         .manage(ScreenColorPickerManager::default())
         .manage(ScreenRegionCaptureManager::default())
+        .manage(ScreenshotPinManager::default())
         .manage(RegionMirrorManager::default())
         .manage(WhiteboardEditManager::default())
         .manage(PuzzleManager::default())
@@ -1063,6 +751,9 @@ pub fn run() {
                     .release_window(window.label());
                 window
                     .state::<WhiteboardEditManager>()
+                    .release_window(window.label());
+                window
+                    .state::<ScreenshotPinManager>()
                     .release_window(window.label());
                 let app = window.app_handle().clone();
                 tauri::async_runtime::spawn(infrastructure::launch::finish_tool_only_if_idle(app));
@@ -1195,7 +886,6 @@ pub fn run() {
             start_region_mirror,
             list_region_mirrors,
             control_region_mirror,
-            greet,
             write_qr_code,
             run_program,
             open_release_page,
@@ -1318,10 +1008,20 @@ pub fn run() {
             start_screen_region_capture,
             cancel_screen_region_capture,
             get_screen_region_capture,
+            get_screen_region_capture_meta,
+            get_screen_region_capture_bytes,
+            show_screen_region_overlay,
             finish_screen_region_capture,
             save_annotated_screenshot,
+            save_exported_screenshot,
             copy_screenshot_to_clipboard,
             recognize_screenshot_text,
+            pin_screenshot,
+            get_screenshot_pin_data,
+            set_screenshot_pin_always_on_top,
+            set_screenshot_pin_opacity,
+            set_screenshot_pin_size,
+            close_screenshot_pin,
             start_screen_color_pick,
             cancel_screen_color_pick,
             get_screen_color_pick_capture,

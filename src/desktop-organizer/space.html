@@ -18,6 +18,7 @@
                 <button id="refreshSpace" class="icon-button" type="button" aria-label="刷新空间" title="刷新 · F5"><i class="ri-refresh-line" aria-hidden="true"></i></button>
                 <button id="closeSpace" class="icon-button" type="button" aria-label="收起空间" title="收起 · Esc"><i class="ri-close-line" aria-hidden="true"></i></button>
             </header>
+            <div class="launcher-navigation">
             <nav class="launcher-filters" aria-label="文件类别">
                 <span class="filter-indicator" aria-hidden="true"></span>
                 <button type="button" data-filter="all" aria-pressed="true">全部</button>
@@ -28,6 +29,8 @@
                 <button type="button" data-filter="other" aria-pressed="false">其他</button>
             </nav>
             <nav class="launcher-breadcrumb" aria-label="当前位置" hidden><button id="folderBack" type="button" aria-label="返回上一层"><i class="ri-arrow-left-line" aria-hidden="true"></i></button><button id="folderRoot" type="button">空间</button><span id="folderTrail"></span><span aria-hidden="true">/</span><span id="folderName" aria-current="page"></span><button id="folderExternal" type="button" title="在资源管理器中打开当前文件夹" aria-label="在资源管理器中打开当前文件夹"><i class="ri-external-link-line" aria-hidden="true"></i></button></nav>
+                <div id="pinDropZone" class="pin-drop-zone" hidden><i class="ri-pushpin-line" aria-hidden="true"></i><span></span></div>
+            </div>
             <div class="launcher-folder-summary" id="folderSummary" role="status" hidden></div>
             <div class="launcher-lists" id="spaceLists">
                 <section class="launcher-pinned" id="pinnedSection" aria-labelledby="pinnedTitle" hidden><h2 id="pinnedTitle"><i class="ri-pushpin-line" aria-hidden="true"></i>固定</h2><div class="launcher-grid" id="pinnedGrid" data-lane="pinned"></div></section>
@@ -35,7 +38,12 @@
                 <div class="launcher-empty" id="spaceEmpty" hidden><i class="ri-folder-2-line" aria-hidden="true"></i><p id="emptyMessage">正在读取文件…</p><button type="button" id="resetSpaceFilter" hidden></button></div>
                 <div class="launcher-exits" aria-hidden="true" inert></div>
             </div>
-            <footer class="launcher-footer"><span id="spaceStatus" role="status" aria-live="polite">正在读取文件…</span><span class="launcher-hints"><kbd>Enter</kbd>打开 <kbd>Space</kbd>预览 <kbd>Esc</kbd>退出</span></footer>
+            <footer class="launcher-footer">
+                <span id="spaceStatus" role="status" aria-live="polite">正在读取文件…</span>
+                <button id="undoSpaceEdit" type="button" aria-keyshortcuts="Control+Z" hidden>撤销</button>
+                <span class="launcher-hints"><kbd>Enter</kbd>打开 <kbd>Space</kbd>预览 <kbd>Esc</kbd>退出</span>
+                <span class="drag-hint"><kbd>Esc</kbd>取消拖动</span>
+            </footer>
         </div>
         <section class="launcher-preview" id="filePreview" role="dialog" aria-modal="true" aria-label="快速预览" hidden>
             <div class="preview-material" aria-hidden="true"></div>
