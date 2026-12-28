@@ -11,161 +11,6 @@ pub struct Identity {
     pub id: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    struct TestSpace(PathBuf);
-    impl TestSpace {
-        fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("sendinfo-defaults-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-        fn data(&self) -> PathBuf {
-            self.0.join("AppData").join("DtKit").join("SendInfo")
-        }
-        fn install(&self) -> PathBuf {
-            self.0
-                .join("Application")
-                .join("components")
-                .join("sendinfo")
-        }
-    }
-    impl Drop for TestSpace {
-        fn drop(&mut self) {
-            if let (Ok(path), Ok(temp)) = (
-                std::fs::canonicalize(&self.0),
-                std::fs::canonicalize(std::env::temp_dir()),
-            ) {
-                if path.parent() == Some(temp.as_path())
-                    && path
-                        .file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .starts_with("sendinfo-defaults-")
-                {
-                    let _ = std::fs::remove_dir_all(path);
-                }
-            }
-        }
-    }
-    #[test]
-    fn fresh_install_uses_component_subfolders_and_persists_them() -> Result<()> {
-        let space = TestSpace::new();
-        let data = space.data();
-        let install = space.install();
-        let store = Store::open(&data, Some(&install))?;
-        assert_eq!(store.files_dir, install.join("Received"));
-        assert_eq!(store.records_dir, install.join("SendInfo"));
-        assert!(store.records_dir.join("receiver.sqlite3").is_file());
-        assert!(!data.join("receiver.sqlite3").exists());
-        let identity = store.identity.id.clone();
-        drop(store);
-        let reopened = Store::open(&data, Some(&install))?;
-        assert_eq!(reopened.identity.id, identity);
-        Ok(())
-    }
-    #[test]
-    fn legacy_defaults_migrate_without_losing_identity_history_or_file_paths() -> Result<()> {
-        for configured in [false, true] {
-            let space = TestSpace::new();
-            let data = space.data();
-            let install = space.install();
-            let mut store = Store::open(&data, None)?;
-            let identity = store.identity.id.clone();
-            let source = "a".repeat(64);
-            store.db.execute(
-                "INSERT INTO peers VALUES(?1,'phone',?2,1)",
-                params![source, hash("access")],
-            )?;
-            let mut message = Message {
-                version: 1,
-                id: uuid::Uuid::new_v4().to_string(),
-                source_device_id: source.clone(),
-                target_device_id: identity.clone(),
-                kind: "text".into(),
-                created_at: now(),
-                expires_at: 0,
-                title: "old record".into(),
-                body: "preserved".into(),
-                file_name: String::new(),
-                mime_type: String::new(),
-                size: 0,
-            };
-            store.accept(&message, 1024)?;
-            let text_id = message.id.clone();
-            message.id = uuid::Uuid::new_v4().to_string();
-            message.kind = "file".into();
-            message.body.clear();
-            message.file_name = "existing.txt".into();
-            message.size = 3;
-            store.accept(&message, 1024)?;
-            let original = store.final_path(&message)?;
-            std::fs::write(&original, b"old")?;
-            drop(store);
-            if !configured {
-                std::fs::remove_file(data.join("storage.json"))?;
-            }
-            let migrated = Store::open(&data, Some(&install))?;
-            assert_eq!(migrated.identity.id, identity);
-            migrated.auth(&source, "access")?;
-            assert_eq!(migrated.message(&source, &text_id)?.body, "preserved");
-            assert_eq!(migrated.files_dir, install.join("Received"));
-            assert_eq!(migrated.records_dir, install.join("SendInfo"));
-            assert_eq!(migrated.final_path(&message)?, original);
-            assert_eq!(std::fs::read(original)?, b"old");
-            assert!(std::fs::read_dir(&data)?.any(|p| p
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("receiver.sqlite3.backup-")));
-            drop(migrated);
-            let reopened = Store::open(&data, Some(&install))?;
-            assert_eq!(reopened.identity.id, identity);
-        }
-        Ok(())
-    }
-    #[test]
-    fn custom_directories_remain_selected_and_migration_never_overwrites() -> Result<()> {
-        for custom_files in [false, true] {
-            let space = TestSpace::new();
-            let data = space.data();
-            let install = space.install();
-            let custom = space.0.join("My choice");
-            let mut store = Store::open(&data, None)?;
-            let custom_str = custom.to_string_lossy();
-            store.set_storage(
-                custom_files.then_some(custom_str.as_ref()),
-                (!custom_files).then_some(custom_str.as_ref()),
-            )?;
-            let identity = store.identity.id.clone();
-            drop(store);
-            let reopened = Store::open(&data, Some(&install))?;
-            assert_eq!(reopened.identity.id, identity);
-            if custom_files {
-                assert_eq!(reopened.files_dir, custom);
-                assert_eq!(reopened.records_dir, install.join("SendInfo"));
-            } else {
-                assert_eq!(reopened.records_dir, custom);
-                assert_eq!(reopened.files_dir, install.join("Received"));
-            }
-        }
-        let space = TestSpace::new();
-        let data = space.data();
-        let install = space.install();
-        let store = Store::open(&data, None)?;
-        let identity = store.identity.id.clone();
-        drop(store);
-        std::fs::create_dir_all(install.join("SendInfo"))?;
-        let occupied = install.join("SendInfo/receiver.sqlite3");
-        std::fs::write(&occupied, b"existing database")?;
-        assert!(Store::open(&data, Some(&install)).is_err());
-        assert_eq!(std::fs::read(occupied)?, b"existing database");
-        assert_eq!(Store::open(&data, None)?.identity.id, identity);
-        Ok(())
-    }
-}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -632,5 +477,161 @@ impl Store {
         self.files_dir = files_dir;
         self.records_dir = records_dir;
         Ok(backup)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct TestSpace(PathBuf);
+    impl TestSpace {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("sendinfo-defaults-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn data(&self) -> PathBuf {
+            self.0.join("AppData").join("DtKit").join("SendInfo")
+        }
+        fn install(&self) -> PathBuf {
+            self.0
+                .join("Application")
+                .join("components")
+                .join("sendinfo")
+        }
+    }
+    impl Drop for TestSpace {
+        fn drop(&mut self) {
+            if let (Ok(path), Ok(temp)) = (
+                std::fs::canonicalize(&self.0),
+                std::fs::canonicalize(std::env::temp_dir()),
+            ) {
+                if path.parent() == Some(temp.as_path())
+                    && path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("sendinfo-defaults-")
+                {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+        }
+    }
+    #[test]
+    fn fresh_install_uses_component_subfolders_and_persists_them() -> Result<()> {
+        let space = TestSpace::new();
+        let data = space.data();
+        let install = space.install();
+        let store = Store::open(&data, Some(&install))?;
+        assert_eq!(store.files_dir, install.join("Received"));
+        assert_eq!(store.records_dir, install.join("SendInfo"));
+        assert!(store.records_dir.join("receiver.sqlite3").is_file());
+        assert!(!data.join("receiver.sqlite3").exists());
+        let identity = store.identity.id.clone();
+        drop(store);
+        let reopened = Store::open(&data, Some(&install))?;
+        assert_eq!(reopened.identity.id, identity);
+        Ok(())
+    }
+    #[test]
+    fn legacy_defaults_migrate_without_losing_identity_history_or_file_paths() -> Result<()> {
+        for configured in [false, true] {
+            let space = TestSpace::new();
+            let data = space.data();
+            let install = space.install();
+            let mut store = Store::open(&data, None)?;
+            let identity = store.identity.id.clone();
+            let source = "a".repeat(64);
+            store.db.execute(
+                "INSERT INTO peers VALUES(?1,'phone',?2,1)",
+                params![source, hash("access")],
+            )?;
+            let mut message = Message {
+                version: 1,
+                id: uuid::Uuid::new_v4().to_string(),
+                source_device_id: source.clone(),
+                target_device_id: identity.clone(),
+                kind: "text".into(),
+                created_at: now(),
+                expires_at: 0,
+                title: "old record".into(),
+                body: "preserved".into(),
+                file_name: String::new(),
+                mime_type: String::new(),
+                size: 0,
+            };
+            store.accept(&message, 1024)?;
+            let text_id = message.id.clone();
+            message.id = uuid::Uuid::new_v4().to_string();
+            message.kind = "file".into();
+            message.body.clear();
+            message.file_name = "existing.txt".into();
+            message.size = 3;
+            store.accept(&message, 1024)?;
+            let original = store.final_path(&message)?;
+            std::fs::write(&original, b"old")?;
+            drop(store);
+            if !configured {
+                std::fs::remove_file(data.join("storage.json"))?;
+            }
+            let migrated = Store::open(&data, Some(&install))?;
+            assert_eq!(migrated.identity.id, identity);
+            migrated.auth(&source, "access")?;
+            assert_eq!(migrated.message(&source, &text_id)?.body, "preserved");
+            assert_eq!(migrated.files_dir, install.join("Received"));
+            assert_eq!(migrated.records_dir, install.join("SendInfo"));
+            assert_eq!(migrated.final_path(&message)?, original);
+            assert_eq!(std::fs::read(original)?, b"old");
+            assert!(std::fs::read_dir(&data)?.any(|p| p
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("receiver.sqlite3.backup-")));
+            drop(migrated);
+            let reopened = Store::open(&data, Some(&install))?;
+            assert_eq!(reopened.identity.id, identity);
+        }
+        Ok(())
+    }
+    #[test]
+    fn custom_directories_remain_selected_and_migration_never_overwrites() -> Result<()> {
+        for custom_files in [false, true] {
+            let space = TestSpace::new();
+            let data = space.data();
+            let install = space.install();
+            let custom = space.0.join("My choice");
+            let mut store = Store::open(&data, None)?;
+            let custom_str = custom.to_string_lossy();
+            store.set_storage(
+                custom_files.then_some(custom_str.as_ref()),
+                (!custom_files).then_some(custom_str.as_ref()),
+            )?;
+            let identity = store.identity.id.clone();
+            drop(store);
+            let reopened = Store::open(&data, Some(&install))?;
+            assert_eq!(reopened.identity.id, identity);
+            if custom_files {
+                assert_eq!(reopened.files_dir, custom);
+                assert_eq!(reopened.records_dir, install.join("SendInfo"));
+            } else {
+                assert_eq!(reopened.records_dir, custom);
+                assert_eq!(reopened.files_dir, install.join("Received"));
+            }
+        }
+        let space = TestSpace::new();
+        let data = space.data();
+        let install = space.install();
+        let store = Store::open(&data, None)?;
+        let identity = store.identity.id.clone();
+        drop(store);
+        std::fs::create_dir_all(install.join("SendInfo"))?;
+        let occupied = install.join("SendInfo/receiver.sqlite3");
+        std::fs::write(&occupied, b"existing database")?;
+        assert!(Store::open(&data, Some(&install)).is_err());
+        assert_eq!(std::fs::read(occupied)?, b"existing database");
+        assert_eq!(Store::open(&data, None)?.identity.id, identity);
+        Ok(())
     }
 }

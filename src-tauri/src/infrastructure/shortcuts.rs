@@ -62,7 +62,10 @@ impl ShortcutTarget {
                 QuickHostTarget::tool("screenshot-annotator".to_string())
             }
             Self::Action { action_id } if action_id == "screenshot-long" => {
-                QuickHostTarget::tool_with_action("screenshot-annotator".to_string(), "long".to_string())
+                QuickHostTarget::tool_with_action(
+                    "screenshot-annotator".to_string(),
+                    "long".to_string(),
+                )
             }
             Self::Action { .. } => Err("快捷动作标识无效".to_string()),
             Self::DesktopSpace => Err("桌面空间使用独立窗口".to_string()),
@@ -517,11 +520,15 @@ pub(crate) fn handle_shortcut(app: &AppHandle, shortcut: &Shortcut, state: Short
         return;
     }
     match &target {
-        ShortcutTarget::Tool { tool_id } if !app.state::<ToolModuleManager>().is_enabled(tool_id) => {
+        ShortcutTarget::Tool { tool_id }
+            if !app.state::<ToolModuleManager>().is_enabled(tool_id) =>
+        {
             return;
         }
         ShortcutTarget::Action { action_id }
-            if !app.state::<ToolModuleManager>().is_enabled(action_module_id(action_id)) =>
+            if !app
+                .state::<ToolModuleManager>()
+                .is_enabled(action_module_id(action_id)) =>
         {
             return;
         }
@@ -838,12 +845,7 @@ mod tests {
         assert!(long.validate().is_ok());
         assert!(invalid.validate().is_err());
         assert!(region.quick_target().is_ok());
-        assert!(long
-            .quick_target()
-            .unwrap()
-            .action
-            .as_deref()
-            == Some("long"));
+        assert!(long.quick_target().unwrap().action.as_deref() == Some("long"));
     }
 
     #[test]

@@ -68,7 +68,7 @@ test('desktop organizer bootstrap coalesces concurrent monitor starts', async ()
 
 test('desktop organizer native hotzone remains available while the main webview is suspended', async () => {
     const source = await readFile(new URL('../src/core/desktopOrganizer.js', import.meta.url), 'utf8');
-    const lifecycle = source.match(/addEventListener\('dtkit:power-state'[\s\S]*?\n\s*\}\);/)?.[0] || '';
+    const lifecycle = source.match(/addEventListener\('dtkit:power-state'[\s\S]*?\r?\n\s*\}\);/)?.[0] || '';
     assert.doesNotMatch(lifecycle, /stopDesktopOrganizerMonitor/);
     assert.match(lifecycle, /startDesktopOrganizerMonitor/);
 });
@@ -108,10 +108,10 @@ test('unfinished desktop analysis is visibly marked unavailable', async () => {
 
 test('desktop app manager uses the cached index until the user explicitly refreshes', async () => {
     const source = await readFile(new URL('../src/tools/desktop-app-manager/index.js', import.meta.url), 'utf8');
-    const init = source.match(/function init\(\)[\s\S]*?\n\}/)?.[0] || '';
+    const init = source.match(/function init\(\)[\s\S]*?\r?\n\}/)?.[0] || '';
 
-    assert.match(init, /\n\s*loadApps\(\);\n\}/);
-    assert.doesNotMatch(init, /\n\s*loadApps\(true\);\n\}/);
+    assert.match(init, /\r?\n\s*loadApps\(\);\r?\n\}/);
+    assert.doesNotMatch(init, /\r?\n\s*loadApps\(true\);\r?\n\}/);
     assert.match(init, /appManagerRefresh[\s\S]*?loadApps\(true\)/);
 });
 

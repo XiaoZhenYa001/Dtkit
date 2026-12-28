@@ -5,8 +5,9 @@ import { resolve } from 'node:path';
 const configPath = resolve('src-tauri/tauri.conf.json');
 const runnerPath = resolve('src/preview-runner.js');
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
+const runnerSource = readFileSync(runnerPath, 'utf8').replace(/\r\n/g, '\n');
 const runnerHash = `'sha256-${createHash('sha256')
-    .update(readFileSync(runnerPath))
+    .update(runnerSource, 'utf8')
     .digest('base64')}'`;
 
 function updateScriptDirective(policy) {

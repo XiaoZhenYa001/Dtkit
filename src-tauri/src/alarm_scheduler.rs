@@ -1030,7 +1030,9 @@ fn play_background_file(path: &Path, cancel: &AtomicBool) -> Result<(), String> 
             eprintln!(
                 "[AlarmScheduler] Windows 无法解码提醒音: error={:?} code={:?} msg={:?}",
                 error.as_ref().map(MediaPlayerFailedEventArgs::Error),
-                error.as_ref().map(MediaPlayerFailedEventArgs::ExtendedErrorCode),
+                error
+                    .as_ref()
+                    .map(MediaPlayerFailedEventArgs::ExtendedErrorCode),
                 error.as_ref().map(MediaPlayerFailedEventArgs::ErrorMessage)
             );
             failed_callback.store(true, Ordering::Release);

@@ -309,11 +309,10 @@ impl QuickHostManager {
             if label.starts_with(QUICK_HOST_LABEL_PREFIX)
                 && (!active_labels.contains(&label) || retained_labels.contains(&label))
                 && window.is_visible().is_ok_and(|visible| !visible)
+                && window.close().is_ok()
             {
-                if window.close().is_ok() {
-                    self.remove_label(&label);
-                    released = true;
-                }
+                self.remove_label(&label);
+                released = true;
             }
         }
         released
@@ -479,12 +478,17 @@ mod tests {
 
     #[test]
     fn tool_action_url_appends_capture_action_safely() {
-        let target = QuickHostTarget::tool_with_action("screenshot-annotator".into(), "long".into()).unwrap();
+        let target =
+            QuickHostTarget::tool_with_action("screenshot-annotator".into(), "long".into())
+                .unwrap();
         assert!(target.validate().is_ok());
         assert_eq!(
             target.initial_url("quick-host-9"),
             "quick.html?kind=tool&toolId=screenshot-annotator&instanceId=quick-host-9&captureAction=long"
         );
-        assert!(QuickHostTarget::tool_with_action("screenshot-annotator".into(), "../bad".into()).is_err());
+        assert!(
+            QuickHostTarget::tool_with_action("screenshot-annotator".into(), "../bad".into())
+                .is_err()
+        );
     }
 }

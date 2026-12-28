@@ -593,7 +593,10 @@ mod win {
         let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         write(vec![(13, bytes)])
     }
-    pub(super) fn write_png_with_rgba(bytes: &[u8], image: &image::RgbaImage) -> Result<(), String> {
+    pub(super) fn write_png_with_rgba(
+        bytes: &[u8],
+        image: &image::RgbaImage,
+    ) -> Result<(), String> {
         let (w, h) = image.dimensions();
         let mut dib = vec![0; 124 + w as usize * h as usize * 4];
         dib[0..4].copy_from_slice(&124_u32.to_le_bytes());

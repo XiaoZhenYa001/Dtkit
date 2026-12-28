@@ -3,6 +3,7 @@
 Run npm run build first; no native files or real notes are touched.
 """
 import importlib.util
+import os
 import re
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
@@ -195,7 +196,7 @@ def test_workflows(context, base, errors):
     second.close()
 
 
-def run(base):
+def run(base, *, server_sends_csp=False):
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     errors = []
     with sync_playwright() as playwright:
@@ -205,12 +206,16 @@ def run(base):
         context.add_init_script("document.addEventListener('securitypolicyviolation', e => { if(e.violatedDirective.startsWith('style-src')) console.error('MEMO_CSP_STYLE:'+e.violatedDirective); });")
         context.on('page', lambda page: page.on('console', lambda msg: errors.append(msg.text) if msg.text.startswith('MEMO_CSP_STYLE:') else None))
         def apply_csp(route):
+            if route.request.resource_type != 'document':
+                route.continue_()
+                return
             response = route.fetch()
             headers = dict(response.headers)
             if 'text/html' in headers.get('content-type', ''):
                 headers['content-security-policy'] = multi.CSP
             route.fulfill(response=response, headers=headers)
-        context.route(base + '/**', apply_csp)
+        if not server_sends_csp:
+            context.route(base + '/**', apply_csp)
         try:
             test_workflows(context, base, errors)
             assert not errors, errors
@@ -219,11 +224,12 @@ def run(base):
                 page.screenshot(path=str(ARTIFACTS / f'failure-{i}.png'), full_page=True)
             raise
         finally:
+            context.unroute_all(behavior='ignoreErrors')
             context.close()
             browser.close()
     print(f'Memo UI smoke passed; screenshots={ARTIFACTS}', flush=True)
 
 
 if __name__ == '__main__':
-    with multi.production_url() as base_url:
-        run(base_url)
+    with multi.production_url(csp=multi.CSP) as base_url:
+        run(base_url, server_sends_csp=not os.environ.get('DTKIT_TEST_BASE_URL'))

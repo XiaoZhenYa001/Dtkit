@@ -4,9 +4,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{
-    AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub(crate) const PIN_LABEL_PREFIX: &str = "screenshot-pin-";
 const MAX_PINNED_COUNT: usize = 24;
@@ -76,8 +74,8 @@ pub(crate) fn clamp_initial_size(
     };
     let mut w = (f64::from(width.max(1)) / sf).max(1.0);
     let mut h = (f64::from(height.max(1)) / sf).max(1.0);
-    let max_w = (monitor_logical_w * 0.78).max(320.0).min(MAX_PIN_WIDTH);
-    let max_h = (monitor_logical_h * 0.78).max(240.0).min(MAX_PIN_HEIGHT);
+    let max_w = (monitor_logical_w * 0.78).clamp(320.0, MAX_PIN_WIDTH);
+    let max_h = (monitor_logical_h * 0.78).clamp(240.0, MAX_PIN_HEIGHT);
 
     if w > max_w || h > max_h {
         let ratio = (max_w / w).min(max_h / h);
@@ -143,14 +141,15 @@ pub(crate) async fn pin_screenshot(
     let app = window.app_handle().clone();
     let _work = keep_native_work(&app);
 
-    let decoded_info = tokio::task::spawn_blocking(move || -> Result<(String, u32, u32), String> {
-        let bytes = png_bytes(&data_url)?;
-        let image = decode_png(&bytes)?;
-        let (width, height) = image.dimensions();
-        Ok((data_url, width, height))
-    })
-    .await
-    .map_err(|error| format!("读取贴图数据失败: {error}"))??;
+    let decoded_info =
+        tokio::task::spawn_blocking(move || -> Result<(String, u32, u32), String> {
+            let bytes = png_bytes(&data_url)?;
+            let image = decode_png(&bytes)?;
+            let (width, height) = image.dimensions();
+            Ok((data_url, width, height))
+        })
+        .await
+        .map_err(|error| format!("读取贴图数据失败: {error}"))??;
 
     let (validated_data_url, width, height) = decoded_info;
     let clean_title = title
@@ -189,24 +188,21 @@ pub(crate) async fn pin_screenshot(
     let (sf, mon_w, mon_h) = monitor_logical_bounds(&app, &window);
     let (init_w, init_h) = clamp_initial_size(width, height, sf, mon_w, mon_h);
 
-    let build_result = WebviewWindowBuilder::new(
-        &app,
-        &label,
-        WebviewUrl::App("screenshot-pin.html".into()),
-    )
-    .title(&clean_title)
-    .decorations(false)
-    .transparent(true)
-    .resizable(true)
-    .minimizable(false)
-    .maximizable(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(false)
-    .inner_size(init_w, init_h)
-    .min_inner_size(MIN_PIN_WIDTH, MIN_PIN_HEIGHT)
-    .center()
-    .build();
+    let build_result =
+        WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("screenshot-pin.html".into()))
+            .title(&clean_title)
+            .decorations(false)
+            .transparent(true)
+            .resizable(true)
+            .minimizable(false)
+            .maximizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .shadow(false)
+            .inner_size(init_w, init_h)
+            .min_inner_size(MIN_PIN_WIDTH, MIN_PIN_HEIGHT)
+            .center()
+            .build();
 
     if let Err(error) = build_result {
         manager.release_window(&label);

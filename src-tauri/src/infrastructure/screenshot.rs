@@ -696,9 +696,10 @@ fn enumerate_snap_windows(
     ctx.rects
 }
 
+type VirtualScreenCapture = (Vec<u8>, u32, u32, i32, i32, Vec<SnapWindowRect>);
+
 #[cfg(target_os = "windows")]
-fn capture_virtual_screen_raw(
-) -> Result<(Vec<u8>, u32, u32, i32, i32, Vec<SnapWindowRect>), String> {
+fn capture_virtual_screen_raw() -> Result<VirtualScreenCapture, String> {
     use image::{ImageBuffer, Rgba};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
@@ -823,8 +824,7 @@ pub(crate) fn capture_virtual_screen() -> Result<ScreenCapture, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn capture_virtual_screen_raw(
-) -> Result<(Vec<u8>, u32, u32, i32, i32, Vec<SnapWindowRect>), String> {
+fn capture_virtual_screen_raw() -> Result<VirtualScreenCapture, String> {
     Err("截图与标注当前仅支持 Windows".to_string())
 }
 

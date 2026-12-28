@@ -1,0 +1,2 @@
+# Keep inline preview runner hash stable across Windows/Linux checkouts.
+src/preview-runner.js text eol=lf

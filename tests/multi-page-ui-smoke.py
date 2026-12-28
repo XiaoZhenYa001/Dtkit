@@ -75,18 +75,33 @@ MOCK = r"""
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    csp_header = None
+
+    def end_headers(self):
+        if self.csp_header and self.path.split("?", 1)[0].endswith(("/", ".html")):
+            self.send_header("Content-Security-Policy", self.csp_header)
+        super().end_headers()
+
     def log_message(self, *_):
         pass
 
 
+class QuietThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+    allow_reuse_address = True
+
+
 @contextmanager
-def production_url():
+def production_url(csp=None):
     configured = os.environ.get("DTKIT_TEST_BASE_URL")
     if configured:
         yield configured.rstrip("/")
         return
-    handler = functools.partial(QuietHandler, directory=str(ROOT / "dist"))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    handler_cls = QuietHandler if csp is None else type(
+        "CspQuietHandler", (QuietHandler,), {"csp_header": csp}
+    )
+    handler = functools.partial(handler_cls, directory=str(ROOT / "dist"))
+    server = QuietThreadingHTTPServer(("127.0.0.1", 0), handler)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
@@ -481,7 +496,7 @@ def test_lru_draft_recovery(context, base_url):
     page.close()
 
 
-def run(base_url):
+def run(base_url, *, server_sends_csp=False):
     errors = []
     messages = []
     with sync_playwright() as playwright:
@@ -490,19 +505,26 @@ def run(base_url):
         context.add_init_script(MOCK)
 
         def apply_csp(route):
+            if route.request.resource_type != "document":
+                route.continue_()
+                return
             response = route.fetch()
             headers = dict(response.headers)
             if "text/html" in headers.get("content-type", ""):
                 headers["content-security-policy"] = CSP
             route.fulfill(response=response, headers=headers)
 
-        context.route(base_url + "/**", apply_csp)
+        if not server_sends_csp:
+            context.route(base_url + "/**", apply_csp)
         try:
             isolated=browser.new_context(viewport={"width":1360,"height":900})
             isolated.add_init_script(MOCK)
-            isolated.route(base_url + '/**', apply_csp)
+            if not server_sends_csp:
+                isolated.route(base_url + '/**', apply_csp)
             try: test_lru_draft_recovery(isolated, base_url)
-            finally: isolated.close()
+            finally:
+                isolated.unroute_all(behavior="ignoreErrors")
+                isolated.close()
             print('Multi-page UI: isolated pages, hidden work and closing', flush=True)
             test_multi_page(context, base_url, errors, messages)
             print('Multi-page UI: lean tool entry and native suspend', flush=True)
@@ -519,11 +541,12 @@ def run(base_url):
                 page.screenshot(path=str(SCREENSHOTS / f"dtkit-multi-page-failure-{index}.png"), full_page=True)
             raise
         finally:
+            context.unroute_all(behavior="ignoreErrors")
             context.close()
             browser.close()
     print(f"multi-page UI smoke passed; screenshots={SCREENSHOTS}")
 
 
 if __name__ == "__main__":
-    with production_url() as base_url:
-        run(base_url)
+    with production_url(csp=CSP) as base_url:
+        run(base_url, server_sends_csp=not os.environ.get("DTKIT_TEST_BASE_URL"))

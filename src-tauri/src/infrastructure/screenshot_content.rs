@@ -10,7 +10,8 @@ const MAX_PIXELS: u64 = 40_000_000;
 /// Fast PNG encoding optimized for interactive screenshot capture and preview
 /// handoff (significantly faster than zlib level 6 while producing standard PNG).
 pub(super) fn encode_png_fast(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
-    let mut png = Vec::with_capacity((image.width() as usize * image.height() as usize).min(4 * 1024 * 1024));
+    let mut png =
+        Vec::with_capacity((image.width() as usize * image.height() as usize).min(4 * 1024 * 1024));
     let encoder = PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub);
     encoder
         .write_image(

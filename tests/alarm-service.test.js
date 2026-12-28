@@ -629,7 +629,7 @@ test('a second app launch is intercepted before other plugins and dispatches its
 
 test('restoring the main window resumes frontend rendering before it is shown', async () => {
     const rustSource = await readFile(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
-    const ensureMainWindow = rustSource.match(/fn ensure_main_window[\s\S]*?\n}\n\nfn setup_tray/)?.[0] || '';
+    const ensureMainWindow = rustSource.match(/fn ensure_main_window[\s\S]*?\r?\n\}\r?\n\r?\nfn setup_tray/)?.[0] || '';
 
     assert.match(ensureMainWindow, /emit_main_power_state\(window\.app_handle\(\), false, false\)/);
     assert.match(ensureMainWindow, /set_webview_memory_target\(&window, false\)/);

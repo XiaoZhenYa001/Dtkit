@@ -36,8 +36,8 @@ test('production CSP rejects inline styles while development CSP supports Vite H
         assert.ok(!script.includes("'unsafe-eval'"));
     }
 
-    const runnerSource = readFileSync(resolve('src/preview-runner.js'));
-    const runnerHash = `'sha256-${createHash('sha256').update(runnerSource).digest('base64')}'`;
+    const runnerSource = readFileSync(resolve('src/preview-runner.js'), 'utf8').replace(/\r\n/g, '\n');
+    const runnerHash = `'sha256-${createHash('sha256').update(runnerSource, 'utf8').digest('base64')}'`;
     assert.ok(
         getDirective(csp, 'script-src').includes(runnerHash),
         'Preview runner hash is stale; run npm run csp:hash'
