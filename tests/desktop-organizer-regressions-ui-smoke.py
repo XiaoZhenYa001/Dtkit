@@ -86,6 +86,55 @@ def move_to_last_category(page):
     print('PASS: final move destination is reachable in a narrow window with 50 categories',flush=True)
 
 
+def collapse_all(page):
+    page.set_viewport_size({'width': 360, 'height': 320})
+    collapse = page.get_by_role('button', name='全部收起')
+    # A stale "recent" preference without any recent files is not an open group.
+    expect(collapse).to_be_hidden()
+    expand_category(page, 'document')
+    expand_category(page, 'custom_1')
+    expect(collapse).to_be_visible()
+    assert page.locator('#categoryTools').evaluate('n=>n.scrollWidth<=n.clientWidth')
+    page.locator('#searchInput').fill('Notes')
+    expect(collapse).to_be_hidden()
+    page.keyboard.press('Escape')
+    expect(collapse).to_be_visible()
+    page.locator('.category-item[data-category="document"] .file-item').click()
+    page.evaluate("""() => {
+        const key='desktopOrganizerPrefs';
+        localStorage.setItem(key, JSON.stringify({...JSON.parse(localStorage.getItem(key)),positionX:205}));
+    }""")
+    collapse.press('Enter')
+    expect(collapse).to_be_hidden()
+    expect(page.locator('#manageCategories')).to_be_focused()
+    expect(page.locator('.category-header[aria-expanded=true]')).to_have_count(0)
+    expect(page.locator('#categoryList .file-item')).to_have_count(0)
+    saved = page.evaluate("JSON.parse(localStorage.getItem('desktopOrganizerPrefs'))")
+    assert saved['expandedCategories'] == [] and saved['positionX'] == 205, saved
+    page.reload(wait_until='networkidle')
+    expect(collapse).to_be_hidden()
+    # Interrupt two entrances at once, then reopen one before it is cleared.
+    page.evaluate("""() => {
+        const headers = ['document','program'].map(key =>
+            document.querySelector('.category-header[data-category="' + key + '"]'));
+        for (const button of headers) {
+            button.click();
+            const animation = button.nextElementSibling.getAnimations()[0];
+            animation.pause(); animation.currentTime = 75;
+        }
+        document.querySelector('#collapseCategories').click();
+        headers[0].click();
+    }""")
+    expect(page.locator('.category-header[aria-expanded=true]')).to_have_count(1)
+    expect(page.locator('#categoryList .file-item')).to_have_count(1)
+    expect(page.locator('#categoryList .file-item')).to_contain_text('Notes')
+    page.emulate_media(reduced_motion='reduce')
+    collapse.click()
+    assert page.locator('#categoryList .file-item').count() == 0
+    assert page.locator('#categoryList').evaluate('n=>n.getAnimations({subtree:true}).length') == 0
+    print('PASS: collapse all visibility, persistence, focus, mid-animation reversal and reduced motion', flush=True)
+
+
 def category_motion(page):
     result=page.evaluate('''() => {
         const item=document.querySelector('[data-category="document"]');
@@ -130,6 +179,9 @@ def main():
     try:
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True)
+            collapse_context,collapse_page=open_organizer(browser,base)
+            collapse_all(collapse_page)
+            collapse_context.close()
             motion_context,motion_page=open_organizer(browser,base)
             category_motion(motion_page)
             move_to_last_category(motion_page)

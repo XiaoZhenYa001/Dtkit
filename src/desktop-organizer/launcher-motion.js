@@ -13,7 +13,7 @@ export function createLauncherMotion({ root, panel, material, inner, lists, redu
             motions.delete(element); entry.animation.cancel(); entry.onFinish?.();
         }
     }
-    function animate(element, frames, { duration = 350, delay = 0, easing = 'linear' } = {}, onFinish) {
+    function animate(element, frames, { duration = 250, delay = 0, easing = 'linear' } = {}, onFinish) {
         cancel(element);
         if (destroyed || reduced()) { onFinish?.(); return; }
         const animation = element.animate(frames, { duration, delay, easing, fill: 'both' });
@@ -89,7 +89,7 @@ export function createLauncherMotion({ root, panel, material, inner, lists, redu
             clone.removeAttribute('data-id'); clone.inert = true;
             Object.assign(clone.style, { position: 'absolute', left: `${pose.rect.x - base.x + lists.scrollLeft}px`, top: `${pose.rect.y - base.y + lists.scrollTop}px`, width: `${pose.rect.width}px`, height: `${pose.rect.height}px`, transform: 'none', opacity: String(pose.opacity) });
             layer.append(clone); ghosts.set(id, clone);
-            animate(clone, [{ opacity: pose.opacity, transform: 'none' }, { opacity: 0, transform: 'translateY(-7px) scale(.93)' }], { duration: 150, easing: 'cubic-bezier(.2,.7,.2,1)' }, () => { clone.remove(); if (ghosts.get(id) === clone) ghosts.delete(id); });
+            animate(clone, [{ opacity: pose.opacity, transform: 'none' }, { opacity: 0, transform: 'translateY(-7px) scale(.93)' }], { duration: 150, easing: 'cubic-bezier(.23,1,.32,1)' }, () => { clone.remove(); if (ghosts.get(id) === clone) ghosts.delete(id); });
         }
         current.forEach((node, index) => {
             const to = destinations[index], from = poses.get(node.dataset.id);
@@ -103,18 +103,36 @@ export function createLauncherMotion({ root, panel, material, inner, lists, redu
         });
     }
     function indicator(nav, button, instant = false) {
-        const indicator = nav.querySelector('.filter-indicator');
-        if (!indicator || nav.hidden || !button) return;
-        const base = nav.getBoundingClientRect(), to = button.getBoundingClientRect(), old = indicator.getBoundingClientRect();
-        if (!to.width) return;
-        const x = to.x - base.x, y = to.y - base.y, fromX = old.width ? old.x - base.x : x, fromY = old.height ? old.y - base.y : y;
-        cancel(indicator);
-        Object.assign(indicator.style, { width: `${to.width}px`, height: `${to.height}px`, transform: `translate(${x}px,${y}px)` });
-        if (instant || !old.width || Math.abs(old.x - to.x) < .5 && Math.abs(old.width - to.width) < .5 && Math.abs(old.y - to.y) < .5) return;
-        animate(indicator, [
-            { transform: `translate(${fromX}px,${fromY}px) scaleX(${old.width / to.width})` },
-            { transform: `translate(${x}px,${y}px) scaleX(1)` }
-        ], { duration: 200, easing: 'cubic-bezier(.23,1,.32,1)' });
+        const lens = nav.querySelector('.filter-indicator');
+        if (!lens || nav.hidden || !button) return;
+        // Layout coordinates ignore the native panel's simultaneous opening scale.
+        // Read the live local transform before cancelling an interrupted glide.
+        const x = button.offsetLeft, y = button.offsetTop, width = button.offsetWidth, height = button.offsetHeight;
+        if (!width) return;
+        const pose = getComputedStyle(lens).transform;
+        const previous = pose === 'none' ? null : new DOMMatrixReadOnly(pose);
+        const oldWidth = previous ? lens.offsetWidth * previous.a : 0;
+        const oldHeight = previous ? lens.offsetHeight * previous.d : 0;
+        const frame = (left, top, w, h) => ({
+            transform: `translate(${left}px,${top}px) scale(${w / width},${h / height})`
+        });
+        const end = frame(x, y, width, height);
+        cancel(lens);
+        Object.assign(lens.style, { width: `${width}px`, height: `${height}px`, ...end });
+        if (instant || !oldWidth || reduced()) return;
+        const distance = x + width / 2 - previous.e - oldWidth / 2;
+        if (Math.abs(distance) < .5 && Math.abs(width - oldWidth) < .5 && Math.abs(height - oldHeight) < .5) return;
+
+        // The leading edge travels further than the trailing one, then they meet.
+        // Cap the stretch so a long jump never washes over the whole filter bar.
+        const stretch = Math.min(width * .38, Math.abs(distance) * .25);
+        const middle = (oldWidth + width) / 2 + stretch;
+        const squeeze = Math.min(2, stretch * .1);
+        animate(lens, [
+            frame(previous.e, previous.f, oldWidth, oldHeight),
+            frame(x + (width - middle - distance) / 2, y + squeeze / 2, middle, height - squeeze),
+            end
+        ], { duration: 250, easing: 'cubic-bezier(.23,1,.32,1)' });
     }
     function settleCards() {
         for (const element of [...motions.keys()]) cancel(element);

@@ -24,19 +24,19 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
     container.className = 'view tool-page-host';
     const toolbar = document.createElement('aside'); toolbar.className = 'tool-page-toolbar';
     toolbar.id = 'toolPageControls'; toolbar.hidden = true;
-    toolbar.setAttribute('aria-label', '页面工具');
+    toolbar.setAttribute('aria-label', '页面设置');
     const toolbarHeader = document.createElement('div'); toolbarHeader.className = 'tool-page-toolbar__header';
-    const toolbarTitle = document.createElement('strong'); toolbarTitle.className = 'tool-page-toolbar__title'; toolbarTitle.textContent = '页面工具';
+    const toolbarTitle = document.createElement('strong'); toolbarTitle.className = 'tool-page-toolbar__title'; toolbarTitle.textContent = '页面设置';
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'tool-page-toolbar__toggle';
     toggle.hidden = true;
     toggle.setAttribute('data-tool-page-toggle', ''); toggle.setAttribute('aria-controls', 'toolPageControls');
-    toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-label', '打开页面工具'); toggle.title = '页面工具';
-    const toggleIcon = document.createElement('i'); toggleIcon.className = 'ri-more-line'; toggleIcon.setAttribute('aria-hidden', 'true');
-    const toggleLabel = document.createElement('span'); toggleLabel.textContent = '页面工具';
+    toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-label', '打开页面设置'); toggle.title = '页面设置';
+    const toggleIcon = document.createElement('i'); toggleIcon.className = 'ri-settings-3-line'; toggleIcon.setAttribute('aria-hidden', 'true');
+    const toggleLabel = document.createElement('span'); toggleLabel.textContent = '页面设置';
     toggle.append(toggleIcon, toggleLabel);
     document.querySelector('.tab-container').append(toggle);
     const close = document.createElement('button'); close.type = 'button'; close.className = 'tool-page-toolbar__close';
-    close.setAttribute('aria-label', '关闭页面工具'); close.title = '关闭页面工具'; close.innerHTML = '<i class="ri-close-line" aria-hidden="true"></i>';
+    close.setAttribute('aria-label', '关闭页面设置'); close.title = '关闭页面设置'; close.innerHTML = '<i class="ri-close-line" aria-hidden="true"></i>';
     toolbarHeader.append(toolbarTitle, close);
     const controls = document.createElement('div'); controls.className = 'tool-page-controls';
     const toolSection = document.createElement('section'); toolSection.className = 'tool-page-section'; toolSection.hidden = true;
@@ -186,7 +186,7 @@ export function createToolPageHost({ contentArea, getTool, appState, onNewPage, 
         const sameInstance = currentId === tab.instanceId;
         entry.lastUsed = ++visit;
         currentId = tab.instanceId;
-        toolbarTitle.textContent = `${tool.name} · 页面工具`;
+        toolbarTitle.textContent = `${tool.name} · 页面设置`;
         toggle.hidden = false;
         if (!sameInstance || !shortcut.childElementCount) {
             shortcutDisposer?.(); shortcutDisposer = null;

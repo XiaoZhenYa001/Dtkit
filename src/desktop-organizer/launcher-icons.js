@@ -22,12 +22,28 @@ export function launcherFallbackIcon(file) {
         <circle cx="41" cy="23" r="5" fill="#fff3b5"/>
         <path d="m12 43 12-14 13 14 6-7 9 11v1a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4Z" fill="#52b39c"/>
         <path d="m12 47 12-8 15 13H16a4 4 0 0 1-4-4Z" fill="#2e8d91"/>`);
-    const paths = {
-        program: '<rect x="18" y="18" width="11" height="11" rx="3"/><rect x="35" y="18" width="11" height="11" rx="3"/><rect x="18" y="35" width="11" height="11" rx="3"/><rect x="35" y="35" width="11" height="11" rx="3"/>',
-        audio: '<path d="M28 43V20l18-4v23M28 25l18-4" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/><ellipse cx="22" cy="44" rx="8" ry="6"/><ellipse cx="40" cy="40" rx="8" ry="6"/>',
-        video: '<rect x="13" y="18" width="28" height="28" rx="7"/><path d="m42 26 10-6v24l-10-6Z"/>',
-        archive: '<rect x="16" y="15" width="32" height="36" rx="6"/><path d="M32 15v22m-4 0h8v7h-8Z" fill="none" stroke="#a66b27" stroke-width="3" stroke-dasharray="3 2"/>',
-        other: '<path d="m26 36 12-12m-16 6-3 3a9 9 0 0 0 13 13l6-6m4-10 3-3a9 9 0 0 0-13-13l-6 6" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>'
-    };
-    return svg(paths[file.category] || paths.other);
+    if (file.category === 'program') return svg(`
+        <g stroke="#fff" stroke-opacity=".44" stroke-width="1.2">
+            <rect x="11" y="11" width="19" height="19" rx="6" fill="#459dff"/>
+            <rect x="34" y="11" width="19" height="19" rx="6" fill="#71ddcd"/>
+            <rect x="11" y="34" width="19" height="19" rx="6" fill="#ffb156"/>
+            <rect x="34" y="34" width="19" height="19" rx="6" fill="#9183f5"/>
+        </g>`);
+    if (file.category === 'archive') return svg(`
+        <defs><linearGradient id="${id}" x2=".2" y2="1"><stop stop-color="#ffe09c"/><stop offset="1" stop-color="#efa039"/></linearGradient></defs>
+        <rect x="11" y="10" width="42" height="44" rx="8" fill="url(#${id})" stroke="#ffe6b6"/>
+        <path d="M32 10v23" stroke="#995119" stroke-width="6" stroke-dasharray="3 2"/>
+        <rect x="26" y="34" width="12" height="13" rx="3" fill="#a56527"/>
+        <rect x="29" y="40" width="6" height="4" rx="1" fill="#ffdf9b"/>`);
+    if (file.category === 'video') return svg(`
+        <defs><linearGradient id="${id}" x2=".3" y2="1"><stop stop-color="#c2a6ff"/><stop offset="1" stop-color="#6952de"/></linearGradient></defs>
+        <rect x="15" y="11" width="34" height="30" rx="6" fill="#ede3ff"/>
+        <rect x="9" y="16" width="46" height="36" rx="9" fill="url(#${id})" stroke="#efe6ff"/>
+        <path d="M27 27Q27 24 30 26L41 33Q43 34 41 36L30 43Q27 45 27 42Z" fill="#fff"/>`);
+    if (file.category === 'audio') return svg(`
+        <defs><linearGradient id="${id}" x2=".25" y2="1"><stop stop-color="#ffaf99"/><stop offset="1" stop-color="#ec426f"/></linearGradient></defs>
+        <rect x="10" y="10" width="44" height="44" rx="13" fill="url(#${id})" stroke="#ffd9d8"/>
+        <path d="M28 41V24l15-4v17M28 28l15-4" fill="none" stroke="white" stroke-width="3" stroke-linejoin="round"/>
+        <g fill="white"><ellipse cx="24" cy="41" rx="5.5" ry="4.5"/><ellipse cx="39" cy="37" rx="5.5" ry="4.5"/></g>`);
+    return svg('<path d="m26 36 12-12m-16 6-3 3a9 9 0 0 0 13 13l6-6m4-10 3-3a9 9 0 0 0-13-13l-6 6" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>');
 }

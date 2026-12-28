@@ -2,7 +2,11 @@ const SHAPES = new Set(['line', 'arrow', 'rect', 'ellipse']);
 const clampZoom = value => Math.min(8, Math.max(0.1, value));
 const point = value => Array.isArray(value) ? { x: value[0], y: value[1] } : value;
 
-export function arrowHeadPoints(element, size = 14) {
+export function arrowHeadSize(width = 4) {
+    return Math.max(14, (Number(width) || 4) * 3.2);
+}
+
+export function arrowHeadPoints(element, size = arrowHeadSize(element.width)) {
     const angle = Math.atan2(element.y2 - element.y1, element.x2 - element.x1);
     return [
         { x: element.x2 - Math.cos(angle - Math.PI / 6) * size, y: element.y2 - Math.sin(angle - Math.PI / 6) * size },
@@ -125,6 +129,88 @@ export function constrainShape(type, start, end, shift = false) {
 export function fitCamera(bounds, width, height, padding = 80) {
     if (!bounds) return { x: 0, y: 0, zoom: 1 };
     return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2, zoom: Math.min(2, clampZoom(Math.min(Math.max(1, width - padding * 2) / Math.max(1, bounds.width), Math.max(1, height - padding * 2) / Math.max(1, bounds.height)))) };
+}
+
+export function getResizeHandles(element) {
+    if (!element) return [];
+    if (element.type === 'line' || element.type === 'arrow') {
+        return [
+            { id: 'start', x: element.x1, y: element.y1, cursor: 'grab' },
+            { id: 'end', x: element.x2, y: element.y2, cursor: 'grab' }
+        ];
+    }
+    if (element.type === 'rect' || element.type === 'ellipse') {
+        const left = Math.min(element.x1, element.x2);
+        const right = Math.max(element.x1, element.x2);
+        const top = Math.min(element.y1, element.y2);
+        const bottom = Math.max(element.y1, element.y2);
+        return [
+            { id: 'nw', x: left, y: top, cursor: 'nwse-resize' },
+            { id: 'ne', x: right, y: top, cursor: 'nesw-resize' },
+            { id: 'sw', x: left, y: bottom, cursor: 'nesw-resize' },
+            { id: 'se', x: right, y: bottom, cursor: 'nwse-resize' }
+        ];
+    }
+    if (element.type === 'note') {
+        const width = element.width || 220;
+        const height = element.height || 150;
+        return [
+            { id: 'nw', x: element.x, y: element.y, cursor: 'nwse-resize' },
+            { id: 'ne', x: element.x + width, y: element.y, cursor: 'nesw-resize' },
+            { id: 'sw', x: element.x, y: element.y + height, cursor: 'nesw-resize' },
+            { id: 'se', x: element.x + width, y: element.y + height, cursor: 'nwse-resize' }
+        ];
+    }
+    return [];
+}
+
+export function resizeElement(element, handleId, target, shift = false) {
+    if (!element || !handleId || !target) return element;
+    if (element.type === 'line' || element.type === 'arrow') {
+        if (handleId === 'start') {
+            const next = constrainShape(element.type, { x: element.x2, y: element.y2 }, target, shift);
+            element.x1 = next.x;
+            element.y1 = next.y;
+        } else if (handleId === 'end') {
+            const next = constrainShape(element.type, { x: element.x1, y: element.y1 }, target, shift);
+            element.x2 = next.x;
+            element.y2 = next.y;
+        }
+        return element;
+    }
+    if (element.type === 'rect' || element.type === 'ellipse') {
+        const left = Math.min(element.x1, element.x2);
+        const right = Math.max(element.x1, element.x2);
+        const top = Math.min(element.y1, element.y2);
+        const bottom = Math.max(element.y1, element.y2);
+        const anchor = {
+            x: handleId.includes('w') ? right : left,
+            y: handleId.includes('n') ? bottom : top
+        };
+        const next = constrainShape(element.type, anchor, target, shift);
+        element.x1 = anchor.x;
+        element.y1 = anchor.y;
+        element.x2 = next.x;
+        element.y2 = next.y;
+        return element;
+    }
+    if (element.type === 'note') {
+        const left = element.x;
+        const top = element.y;
+        const width = element.width || 220;
+        const height = element.height || 150;
+        const right = left + width;
+        const bottom = top + height;
+        const nextLeft = handleId.includes('w') ? Math.min(target.x, right - 120) : left;
+        const nextRight = handleId.includes('e') ? Math.max(target.x, left + 120) : right;
+        const nextTop = handleId.includes('n') ? Math.min(target.y, bottom - 80) : top;
+        const nextBottom = handleId.includes('s') ? Math.max(target.y, top + 80) : bottom;
+        element.x = nextLeft;
+        element.y = nextTop;
+        element.width = Math.max(120, nextRight - nextLeft);
+        element.height = Math.max(80, nextBottom - nextTop);
+    }
+    return element;
 }
 
 export function zoomCamera(camera, zoom, anchor, width, height) {

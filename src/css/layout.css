@@ -158,12 +158,27 @@
     border: 1px solid transparent;
     color: var(--color-text-secondary);
     cursor: pointer;
+    user-select: none;
+    touch-action: pan-y;
     transition:
         background-color var(--transition-fast),
         color var(--transition-fast),
         transform var(--transition-fast),
         border-color var(--transition-fast),
         box-shadow var(--transition-fast);
+}
+
+.tab-bar.is-tab-dragging {
+    cursor: grabbing;
+}
+
+.tab--dragging {
+    z-index: 5;
+    cursor: grabbing;
+    background: var(--color-surface);
+    border-color: rgba(var(--color-primary-rgb), 0.42);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+    transition: none;
 }
 
 .tab:hover {

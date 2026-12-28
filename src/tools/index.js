@@ -287,23 +287,13 @@ export const toolManifests = Object.freeze([
         loader: () => import('./region-mirror/index.js')
     },
     {
-        id: 'memo',
-        name: '备忘录',
-        icon: 'ri-file-text-line',
-        colorClass: 'tool-card__icon--green',
-        category: 'utility',
-        status: 'ready',
-        description: '时间线随手记录，支持清单、标签检索和归档。',
-        loader: () => import('./memo/index.js')
-    },
-    {
         id: 'sticky-notes',
-        name: '便签',
+        name: '随记',
         icon: 'ri-sticky-note-line',
         colorClass: 'tool-card__icon--yellow',
         category: 'utility',
         status: 'ready',
-        description: '模板速记、清单与 Markdown，分类检索、批量整理和备份，让桌面便签随手可用。',
+        description: '备忘录与桌面便签，支持随手速记、分类、卡片、时间线、日历检索、清单和归档。',
         loader: () => import('./sticky-notes/index.js')
     },
     {

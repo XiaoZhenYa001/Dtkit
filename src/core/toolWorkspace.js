@@ -9,6 +9,22 @@ export function readToolWorkspace(getTool) {
         if (!source || source.length > MAX_JOURNAL_BYTES) return null;
         const journal = JSON.parse(source);
         if (journal.version !== 1 || !Array.isArray(journal.tabs)) return null;
+        // Migrate legacy page identities together so the runtime accepts their snapshots.
+        for (const tab of journal.tabs) {
+            if (!Array.isArray(tab?.history)) continue;
+            for (const item of tab.history) {
+                if (item?.toolId === 'memo') item.toolId = 'sticky-notes';
+            }
+            if (tab.history[tab.historyIndex]?.toolId === 'sticky-notes' && typeof tab.title === 'string') {
+                tab.title = tab.title.replace(/^(便签|备忘录)(?=$|\s+\d+$)/, '随记');
+            }
+        }
+        for (const page of Array.isArray(journal.pages) ? journal.pages : []) {
+            if (page?.toolId === 'memo') {
+                page.toolId = 'sticky-notes';
+                page.state = { version: 1, ...page.state, layout: 'timeline' };
+            }
+        }
         const tabs = journal.tabs.filter(tab => validId(tab?.id) && Array.isArray(tab.history))
             .map(tab => {
                 const position = Math.max(0, Math.min(tab.history.length - 1, Number(tab.historyIndex) || 0));

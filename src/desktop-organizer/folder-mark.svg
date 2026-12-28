@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+  <defs>
+    <linearGradient id="back" x2=".75" y2="1">
+      <stop stop-color="#52d5ff"/><stop offset=".56" stop-color="#2286ff"/><stop offset="1" stop-color="#4742e2"/>
+    </linearGradient>
+    <linearGradient id="lip" x1=".22" x2=".62" y2="1">
+      <stop stop-color="#89f9ff"/><stop offset=".5" stop-color="#39b6ff"/><stop offset="1" stop-color="#2c6af4"/>
+    </linearGradient>
+    <linearGradient id="shine" x1=".25" x2=".7" y2=".85">
+      <stop stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+  <path d="M2 11Q2 5 8 5H14C18 5 18 10 23 10H31Q37 10 37 16V29Q37 35 31 35H8Q2 35 2 29Z" fill="url(#back)"/>
+  <rect x="6" y="11" width="27" height="19" rx="3" transform="rotate(-6 20 20)" fill="#dff8ff"/>
+  <rect x="6" y="13" width="28" height="19" rx="3" fill="white"/>
+  <path d="M2.5 19Q2 15 7 15H34Q39 15 38 20L36 30Q35 35 30 35H9Q4 35 3.5 30Z" fill="url(#lip)" stroke="url(#shine)" stroke-width=".85"/>
+  <path d="M3 21C10 30 24 16 38 19L37 23C24 19 11 33 3 24Z" fill="url(#shine)" opacity=".55"/>
+</svg>

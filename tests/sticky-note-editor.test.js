@@ -60,9 +60,9 @@ test('line formatting affects whole selected lines without touching following co
 });
 
 test('formatting respects the backend maximum without silently truncating note content', () => {
-    assert.equal(formatNoteSelection('a'.repeat(20000), 0, 4, 'bold'), null);
-    assert.equal(formatNoteSelection('a'.repeat(20000), 0, 0, 'checklist'), null);
-    assert.equal(formatNoteSelection('**' + 'a'.repeat(19996) + '**', 2, 19998, 'bold').value.length, 19996);
+    assert.equal(formatNoteSelection('a'.repeat(100000), 0, 4, 'bold'), null);
+    assert.equal(formatNoteSelection('a'.repeat(100000), 0, 0, 'checklist'), null);
+    assert.equal(formatNoteSelection('**' + 'a'.repeat(99996) + '**', 2, 99998, 'bold').value.length, 99996);
     assert.equal(formatNoteSelection('abc', 0, 0, 'unknown'), null);
 });
 
@@ -74,7 +74,7 @@ test('Enter continues bullets, unchecked tasks and ordered items; empty items ex
     assert.equal(continueNoteList('普通正文', 4), null);
     assert.equal(continueNoteList('```\n- 内容', 8), null);
     assert.equal(continueNoteList('- existing', 2)?.replacement, '\n- ');
-    assert.equal(continueNoteList('- ' + 'a'.repeat(19998), 20000), null);
+    assert.equal(continueNoteList('- ' + 'a'.repeat(99998), 100000), null);
 });
 
 test('indent and outdent operate on lines and preserve content', () => {
@@ -88,4 +88,19 @@ test('search treats regex symbols literally and uses original Unicode offsets', 
     assert.deepEqual(findNoteMatches('İ X hello', 'hello'), [{ start: 4, end: 9 }]);
     assert.deepEqual(findNoteMatches('😀 hello 😀', '😀'), [{ start: 0, end: 2 }, { start: 9, end: 11 }]);
     assert.deepEqual(findNoteMatches('anything', ''), []);
+});
+
+test('Markdown supports code copy wrapper, highlights, inline tags, merged blockquotes and nested task indent', () => {
+    const md = '> 第一行引用\n> 第二行引用\n\n==重要结论== #工作\n  - [ ] 子任务\n```js\nconst x = 1;\n```';
+    const output = renderNoteMarkdown(md);
+    assert.match(output, /<blockquote>第一行引用<br>第二行引用<\/blockquote>/);
+    assert.match(output, /<mark>重要结论<\/mark>/);
+    assert.match(output, /<span class="note-inline-tag">#工作<\/span>/);
+    assert.match(output, /data-indent="1"/);
+    assert.match(output, /data-copy-code/);
+    assert.match(output, /<pre><code>const x = 1;<\/code><\/pre>/);
+    const block = formatNoteSelection('hello', 0, 5, 'codeblock');
+    assert.equal(block.value, '```\nhello\n```');
+    const hl = formatNoteSelection('重点', 0, 2, 'highlight');
+    assert.equal(hl.value, '==重点==');
 });

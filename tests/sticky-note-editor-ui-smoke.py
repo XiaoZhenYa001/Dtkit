@@ -46,6 +46,15 @@ def saved(page):
 def test_writing(browser, url, errors):
     page = editor(browser, url, errors)
     field = page.locator("#noteContent")
+    page.locator('#noteComplete').click()
+    expect(page.locator('#noteComplete')).to_have_attribute('aria-pressed', 'true')
+    assert page.evaluate("window.__noteItems[0].completed")
+    for value in (False, True, False):
+        page.evaluate("""completed => {
+            for (const cb of window.__noteListeners['sticky-notes-changed'])
+                cb({payload:{id:window.__noteItems[0].id, completed}});
+        }""", value)
+        expect(page.locator('#noteComplete')).to_have_attribute('aria-pressed', str(value).lower())
     field.fill("第一行\n第二行")
     field.evaluate("e => e.setSelectionRange(0,3)")
     page.locator('[data-format="bold"]').click()

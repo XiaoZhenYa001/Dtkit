@@ -57,6 +57,7 @@ const elements = {
     panel: document.getElementById('panel'),
     dragHandle: document.getElementById('dragHandle'),
     categoryList: document.getElementById('categoryList'),
+    collapseCategories: document.getElementById('collapseCategories'),
     appearanceBtn: document.getElementById('appearanceBtn'),
     appearancePanel: document.getElementById('appearancePanel'),
     searchInput: document.getElementById('searchInput'),
@@ -129,6 +130,7 @@ function renderCategoryList() {
     }
     categoryFiles = groupCategoryFiles(state);
     elements.categoryList.innerHTML = renderCategoryListMarkup(state, categoryFiles);
+    syncCollapseButton();
     elements.categoryList.scrollTop = scrollTop;
     elements.statusText.textContent = `共 ${state.files.total_count} 个项目`;
     queueMicrotask(() => hydrateVisibleAppIcons(elements.categoryList));
@@ -271,9 +273,7 @@ function applyPresentation(settings) {
     presentation = next;
     syncAppearanceControls();
 }
-let appearanceAnimation = null;
 function closeAppearance() {
-    appearanceAnimation?.cancel();
     elements.appearancePanel.hidden = true;
     elements.appearanceBtn.setAttribute('aria-expanded', 'false');
     interactions.set('appearance', false);
@@ -284,9 +284,6 @@ elements.appearanceBtn.addEventListener('click', () => {
     elements.appearancePanel.hidden = false;
     elements.appearanceBtn.setAttribute('aria-expanded', 'true');
     interactions.set('appearance', true);
-    if (!presentation.reducedMotion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        appearanceAnimation = elements.appearancePanel.animate([{ opacity: 0, transform: 'translateY(-5px)' }, { opacity: 1, transform: 'none' }], { duration: 230, easing: 'cubic-bezier(.22,.75,.25,1)' });
-    }
 });
 elements.appearancePanel.addEventListener('click', async event => {
     if (event.target.closest('[data-appearance-close]')) { closeAppearance(); elements.appearanceBtn.focus({ preventScroll: true }); return; }
@@ -587,6 +584,24 @@ function persistExpandedCategories() {
     }
 }
 
+function syncCollapseButton() {
+    // Saved categories can be absent from the latest scan.
+    elements.collapseCategories.hidden = !elements.categoryList.querySelector('.category-item.expanded');
+}
+
+elements.collapseCategories.addEventListener('click', () => {
+    const items = elements.categoryList.querySelectorAll('.category-item.expanded');
+    if (!items.length || state.isSearching || state.folderView.active) return;
+    if (document.activeElement === elements.collapseCategories) {
+        document.getElementById('manageCategories').focus({ preventScroll: true });
+    }
+    selectFileItem(null);
+    state.expandedCategories.clear();
+    categoryMotion.collapseAll(items);
+    syncCollapseButton();
+    persistExpandedCategories();
+});
+
 // 单击选中文件
 elements.categoryList.addEventListener('click', (e) => {
     const fileItem = e.target.closest('.file-item');
@@ -640,10 +655,8 @@ elements.categoryList.addEventListener('click', (e) => {
             filesContainer.innerHTML = categoryFilesMarkup(category, categoryFiles.get(category) || []);
             item.dataset.filesRendered = 'true';
             queueMicrotask(() => hydrateVisibleAppIcons(filesContainer));
-        }, () => {
-            filesContainer.replaceChildren();
-            item.dataset.filesRendered = 'false';
         });
+        syncCollapseButton();
         persistExpandedCategories();
         return;
     }
@@ -734,6 +747,7 @@ function positionMenu(menu, x, y) {
     const top = roomBelow >= menu.offsetHeight ? y : Math.max(margin, y - menu.offsetHeight);
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+    menu.style.transformOrigin = `${x - left}px ${y - top}px`;
 }
 
 function showContextMenu(e, fileItem, point = { x: e.clientX, y: e.clientY }) {
@@ -757,7 +771,7 @@ function hideContextMenu() {
     if (getComputedStyle(elements.contextMenu).display === 'none') return;
     clearTimeout(contextMenuCloseTimer);
     elements.contextMenu.querySelector('.has-submenu')?.classList.remove('is-open');
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (presentation.reducedMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         elements.contextMenu.style.display = 'none';
         elements.contextMenu.classList.remove('closing');
         return;
@@ -783,7 +797,7 @@ function showBlankContextMenu(e) {
 function hideBlankContextMenu() {
     if (!elements.blankContextMenu || getComputedStyle(elements.blankContextMenu).display === 'none') return;
     clearTimeout(blankContextMenuCloseTimer);
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (presentation.reducedMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         elements.blankContextMenu.style.display = 'none';
         elements.blankContextMenu.classList.remove('closing');
         return;

@@ -1,4 +1,5 @@
 import '../../css/tools/screenshot-annotator.css';
+import { mountSegmentedControl } from '../../core/toolMotion.js';
 import { registerTool } from '../toolRegistry.js';
 import { template } from './template.js';
 import {
@@ -199,21 +200,89 @@ function syncBeautifierControls(view) {
     });
 }
 
+function showEditor(view, ready) {
+    if (view.ready === ready) return;
+    view.ready = ready;
+    view.root.dataset.ready = String(ready);
+    const source = view.root.querySelector('.capture-source-actions');
+    const header = view.root.querySelector('.capture-toolbar');
+    if (ready) {
+        header.insertBefore(source, view.root.querySelector('.capture-actions'));
+        view.root.querySelector('.capture-utilities').append(view.el.captureHelp);
+    } else {
+        view.root.querySelector('.capture-empty-actions').prepend(source);
+        header.append(view.el.captureHelp);
+    }
+}
+
+// Only suppress the annotation pass. Never change the document, crop, history
+// or export source, and never reveal the source behind privacy tools.
+function comparisonBlock(view) {
+    if (!view.image || !view.doc.objects.length) return '添加标注后可对比原图';
+    if (view.doc.objects.some(item => ['mosaic', 'redact', 'blur'].includes(item.type))) {
+        return '包含马赛克、模糊或遮挡，已禁用原图对比';
+    }
+    if (view.mode === 'crop' || view.captureBusy || view.loading || view.outputBusy) return '请先完成当前操作';
+    return '';
+}
+
+function bindComparison(view) {
+    const button = view.el.captureCompare;
+    const { signal } = view.controller;
+    const start = source => {
+        if (view.comparing || view.drag || view.active || view.textEdit || comparisonBlock(view)) return;
+        view.comparing = source;
+        view.el.captureBrushCursor.hidden = true;
+        renderBase(view);
+    };
+    const end = () => {
+        if (!view.comparing) return;
+        view.comparing = null;
+        renderBase(view);
+    };
+    button.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.isPrimary || button.disabled) return;
+        button.setPointerCapture(event.pointerId);
+        start('pointer-' + event.pointerId);
+    }, { signal });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        button.addEventListener(type, event => {
+            if (view.comparing === 'pointer-' + event.pointerId) end();
+        }, { signal });
+    }
+    button.addEventListener('keydown', event => {
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) start(event.key);
+    }, { signal });
+    button.addEventListener('keyup', event => {
+        if (view.comparing === event.key) end();
+    }, { signal });
+    button.addEventListener('blur', end, { signal });
+    window.addEventListener('blur', end, { signal });
+    document.addEventListener('visibilitychange', end, { signal });
+}
+
 function updateControls(view) {
     if (!alive(view)) return;
     const ready = Boolean(view.image);
     const blocked = view.captureBusy || view.loading;
-    view.root.querySelectorAll('[data-action="capture"]').forEach(button => { button.disabled = blocked || !view.nativeReady; });
-    view.root.querySelectorAll('[data-action="import"]').forEach(button => { button.disabled = blocked; });
+    showEditor(view, ready);
+    const reason = comparisonBlock(view);
+    view.el.captureCompare.disabled = Boolean(reason);
+    view.el.captureCompare.title = reason || '按住查看标注前的画面，松开恢复';
+    view.el.captureCompare.setAttribute('aria-pressed', String(Boolean(view.comparing)));
+    view.el.captureEmptyLong.disabled = blocked || !view.nativeReady;
     if (!ready) {
         const loading = view.el.captureLoading;
         loading.dataset.state = blocked ? 'loading' : 'ready';
-        loading.querySelector('strong').textContent = view.captureBusy
+        loading.querySelector(':scope > strong').textContent = view.captureBusy
             ? '正在截取屏幕…'
-            : view.loading ? '正在载入图片…' : '清晰表达，从一张截图开始';
-        loading.querySelector('span').textContent = view.captureBusy
+            : view.loading ? '正在载入图片…' : '拖入图片开始标注';
+        loading.querySelector(':scope > span').textContent = view.captureBusy
             ? '在屏幕上拖动选择范围，Esc 取消。'
-            : view.loading ? '正在准备画布，请稍候。' : '截取屏幕，或拖入一张图片。标注重点、打码模糊、渐变美化，一切本地完成。';
+            : view.loading ? '正在准备画布，请稍候。' : '也可以按 Ctrl + V 粘贴剪贴板里的图片';
     }
     const disableCanvasTools = !ready || blocked || view.outputBusy;
     for (const id of [
@@ -240,7 +309,7 @@ function updateControls(view) {
     view.el.captureCropApply.disabled = !view.cropDraft || view.cropDraft.width < 2 || view.cropDraft.height < 2;
     view.el.captureDimensions.textContent = ready
         ? `${Math.round(view.doc.crop.width)} × ${Math.round(view.doc.crop.height)} px · ${view.doc.objects.length} 个标注`
-        : '截图 · 标注 · 美化导出';
+        : '图像仅在本机处理';
     view.el.captureCornerRadius.value = String(view.doc.cornerRadius);
     view.el.captureCornerRadiusValue.textContent = `${view.doc.cornerRadius} px`;
     view.el.captureCanvas.dataset.annotationCount = String(view.doc.objects.length);
@@ -304,12 +373,14 @@ function renderBase(view) {
     context.translate(-crop.x, -crop.y);
     context.drawImage(view.image, 0, 0);
 
+    if (view.comparing && comparisonBlock(view)) view.comparing = null;
+    const objects = view.comparing ? [] : view.doc.objects;
     const hiddenId = view.textEdit?.id || view.drag?.object?.id;
-    const spotlights = view.doc.objects.filter(object => object.type === 'spotlight' && object.id !== hiddenId);
+    const spotlights = objects.filter(object => object.type === 'spotlight' && object.id !== hiddenId);
     if (spotlights.length) {
         drawSpotlights(context, spotlights, crop);
     }
-    for (const object of view.doc.objects) {
+    for (const object of objects) {
         if (object.id === hiddenId || object.type === 'spotlight') continue;
         drawObject(context, object, view.image);
     }
@@ -340,6 +411,7 @@ function renderOverlay(view) {
     const ctx = canvas.getContext('2d');
     const { crop, pad } = canvasDimensions(view);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (view.comparing) return;
     ctx.save();
     ctx.translate(pad - crop.x, pad - crop.y);
 
@@ -432,10 +504,14 @@ function addObject(view, object) {
     commit(view, { ...view.doc, objects: [...view.doc.objects, object] });
 }
 
-function selectMode(view, mode) {
+function selectMode(view, mode, { imageChanged = false } = {}) {
     if (!MODES.has(mode)) return;
     commitInlineText(view);
     const changedCrop = (view.mode === 'crop') !== (mode === 'crop');
+    // Ordinary tool changes only affect selection handles. Avoid rasterizing
+    // the full image and every privacy effect again on large captures.
+    const redraw = imageChanged || changedCrop || view.drag || view.comparing;
+    view.comparing = null;
     view.mode = mode;
     view.active = null;
     view.drag = null;
@@ -450,12 +526,14 @@ function selectMode(view, mode) {
     view.el.captureOverlay.dataset.mode = mode;
     view.el.captureOverlay.style.cursor = '';
     view.root.dataset.mode = mode;
+    view.root.querySelector('.capture-mode.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     view.el.captureBrushCursor.hidden = true;
     if (mode !== 'select') view.selectedId = null;
-    if (view.image) {
+    if (view.image && redraw) {
         renderBase(view);
         if (changedCrop) fitZoom(view, false, viewportCallbacks(view));
     } else {
+        if (view.image) renderOverlay(view);
         updateControls(view);
     }
     if (mode === 'crop') status(view, '拖动框选，选区内移动或拖动手柄调整；Enter 应用，Esc 取消。');
@@ -499,6 +577,7 @@ function proportionalResizeBounds(bounds, handle, point) {
    ========================================================================== */
 
 function pointerDown(view, event) {
+    if (view.comparing) return;
     if (!view.image || event.button !== 0 || view.captureBusy || view.pan || view.spacePressed || event.ctrlKey) return;
     commitInlineText(view);
     cancelAnimationFrame(view.zoomFrame);
@@ -1069,7 +1148,7 @@ async function loadImage(view, file, options = {}) {
         view.el.captureOcrPanel.hidden = true;
         view.el.captureOcrText.value = '';
         view.ocrGeneration++;
-        selectMode(view, view.mode);
+        selectMode(view, view.mode, { imageChanged: true });
         fitZoom(view, false, viewportCallbacks(view));
         status(view, options.statusMessage || `${view.imageName} · 可直接标注，或拖入图片替换`);
 
@@ -1372,6 +1451,16 @@ function adjustStrokeStep(view, delta) {
 }
 
 function keyboard(view, event) {
+    if (event.defaultPrevented) return;
+    if (view.comparing) {
+        if (event.key === 'Escape') {
+            view.comparing = null;
+            renderBase(view);
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+    }
     if (event.isComposing || event.target.closest('input,textarea,select,[contenteditable="true"]') || view.root.querySelector('dialog[open]')) return;
     if (event.target.closest('button') && (event.key === ' ' || event.key === 'Enter')) return;
     const key = event.key.toLowerCase();
@@ -1431,6 +1520,8 @@ function bindEvents(view) {
     const stage = view.el.captureStage;
     const cb = viewportCallbacks(view);
 
+    bindComparison(view);
+    mountSegmentedControl(view.root.querySelector('.capture-tools'), { signal });
     on('captureOverlay', 'pointerdown', event => pointerDown(view, event));
     on('captureOverlay', 'pointermove', event => pointerMove(view, event));
     on('captureOverlay', 'pointerup', event => pointerUp(view, event));
@@ -1622,12 +1713,7 @@ function bindEvents(view) {
         event.target.value = '';
         view.imageJob = loadImage(view, file);
     });
-    view.root.querySelectorAll('[data-action]').forEach(button => {
-        button.addEventListener('click', () => {
-            if (button.dataset.action === 'capture') void capture(view);
-            else if (button.dataset.action === 'import') view.el.captureFile.click();
-        }, { signal });
-    });
+    on('captureEmptyLong', 'click', () => view.el.captureLongDialog.showModal());
 
     on('captureCanvasTrigger', 'click', () => toggleMenu(view, 'captureCanvasMenu', 'captureCanvasTrigger'));
     on('captureOptionsTrigger', 'click', () => toggleMenu(view, 'captureOptionsMenu', 'captureOptionsTrigger'));
@@ -1724,6 +1810,7 @@ function bindEvents(view) {
     }, { signal });
     window.addEventListener('dtkit:power-state', event => {
         if (event.detail?.suspended) {
+            view.comparing = null;
             view.active = null;
             view.drag = null;
             view.spacePressed = false;

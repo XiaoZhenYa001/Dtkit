@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use uuid::Uuid;
 
-const MAX_NOTES: usize = 200;
+const MAX_NOTES: usize = 700;
 const MAX_WINDOWS: usize = 8;
-const MAX_TITLE: usize = 80;
-const MAX_CONTENT: usize = 20_000;
-const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_TITLE: usize = 160;
+const MAX_CATEGORY: usize = 24;
+const MAX_CONTENT: usize = 100_000;
+const MAX_FILE_BYTES: u64 = 72 * 1024 * 1024;
 const MAX_REVISION: u64 = 9_007_199_254_740_990;
 const LABEL_PREFIX: &str = "sticky-note-";
 
@@ -25,10 +26,20 @@ struct NoteData {
     title: String,
     content: String,
     color: String,
-    pinned: bool,
+    pinned: bool, // Always-on-top for the desktop window only.
+    #[serde(default)]
+    library_pinned: bool,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    category: String,
     created_at: i64,
     updated_at: i64,
     revision: u64,
+    #[serde(default)]
+    completed: bool,
     trashed_at: Option<i64>,
 }
 
@@ -48,6 +59,9 @@ pub(crate) struct StickyNoteDraft {
     content: String,
     color: String,
     pinned: bool,
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    category: Option<String>,
     revision: u64,
 }
 
@@ -58,6 +72,9 @@ pub(crate) struct StickyNoteSeed {
     content: String,
     color: String,
     pinned: bool,
+    tags: Vec<String>,
+    category: String,
+    library_pinned: bool,
 }
 
 impl Default for StickyNoteSeed {
@@ -67,6 +84,9 @@ impl Default for StickyNoteSeed {
             content: String::new(),
             color: "yellow".into(),
             pinned: true,
+            tags: vec![],
+            category: String::new(),
+            library_pinned: false,
         }
     }
 }
@@ -76,6 +96,12 @@ impl Default for StickyNoteSeed {
 pub(crate) struct StickyNoteImport {
     #[serde(flatten)]
     seed: StickyNoteSeed,
+    created_at: Option<i64>,
+    updated_at: Option<i64>,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    completed: bool,
     #[serde(default)]
     trashed_at: Option<i64>,
 }
@@ -106,7 +132,7 @@ struct Store {
 impl Default for Store {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             notes: Vec::new(),
         }
     }
@@ -130,9 +156,14 @@ struct Inner {
 }
 
 #[derive(Default, Clone)]
-pub(crate) struct StickyNoteManager(Arc<Mutex<Inner>>);
+pub(crate) struct StickyNoteManager(Arc<Mutex<Inner>>, Arc<Mutex<()>>);
 
 impl StickyNoteManager {
+    // Protect the path lookup as well as the entire transaction during root changes.
+    pub(crate) fn migration_guard(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        self.1.lock().map_err(|_| "随记存储状态不可用".into())
+    }
+
     pub(crate) fn has_open_notes(&self) -> bool {
         self.0
             .lock()
@@ -189,7 +220,7 @@ fn validate_id(id: &str) -> Result<(), String> {
 
 fn validate_fields(title: &str, content: &str, color: &str, revision: u64) -> Result<(), String> {
     if title.encode_utf16().count() > MAX_TITLE || content.encode_utf16().count() > MAX_CONTENT {
-        return Err("便签标题最多 80 字，正文最多 20000 字".into());
+        return Err("随记标题最多 160 字，正文最多 100000 字".into());
     }
     if title.contains('\0') || content.contains('\0') {
         return Err("便签不能包含空字符".into());
@@ -206,8 +237,18 @@ fn validate_fields(title: &str, content: &str, color: &str, revision: u64) -> Re
     Ok(())
 }
 
+fn validate_category(category: &str) -> Result<(), String> {
+    if category.trim() != category
+        || category.contains('\0')
+        || category.encode_utf16().count() > MAX_CATEGORY
+    {
+        return Err("随记分类最多 24 字，且不能含首尾空格或空字符".into());
+    }
+    Ok(())
+}
+
 fn validate_store(store: &Store) -> Result<(), String> {
-    if store.version != 1 || store.notes.len() > MAX_NOTES {
+    if store.version != 2 || store.notes.len() > MAX_NOTES {
         return Err("便签文件版本或数量无效".into());
     }
     let mut ids = HashSet::new();
@@ -215,6 +256,19 @@ fn validate_store(store: &Store) -> Result<(), String> {
         let note = &record.note;
         validate_id(&note.id)?;
         validate_fields(&note.title, &note.content, &note.color, note.revision)?;
+        validate_category(&note.category)?;
+        let mut tags = HashSet::new();
+        if note.tags.len() > 8
+            || note.tags.iter().any(|tag| {
+                tag.is_empty()
+                    || tag.trim() != tag
+                    || tag.contains('\0')
+                    || tag.encode_utf16().count() > 32
+                    || !tags.insert(tag)
+            })
+        {
+            return Err("最多 8 个独立标签，每项最多 32 字且不能重复".into());
+        }
         if !ids.insert(&note.id) || note.created_at < 0 || note.updated_at < note.created_at {
             return Err("便签文件包含重复标识或无效时间".into());
         }
@@ -228,13 +282,85 @@ fn validate_store(store: &Store) -> Result<(), String> {
 }
 
 fn read_store(path: &Path) -> Result<Store, String> {
+    decode_store(path, false)
+}
+
+fn decode_store(path: &Path, legacy: bool) -> Result<Store, String> {
     let file = File::open(path).map_err(|e| format!("无法读取便签文件: {e}"))?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_FILE_BYTES {
         return Err("便签文件过大，未修改原文件".into());
     }
-    let store: Store =
+    let mut store: Store =
         serde_json::from_reader(file).map_err(|e| format!("便签文件损坏，未修改原文件: {e}"))?;
+    if legacy {
+        if store.version != 1 || store.notes.len() > 200 {
+            return Err("旧便签版本或数量无效，原文件已保留".into());
+        }
+        store.version = 2;
+        for record in &mut store.notes {
+            // The old pin controlled both library order and window presentation.
+            record.note.library_pinned = record.note.pinned;
+        }
+    }
     validate_store(&store).map_err(|e| format!("便签文件损坏，未修改原文件: {e}"))?;
+    Ok(store)
+}
+
+// A committed records.json (including an empty one) is the migration marker.
+// Never merge the legacy files again after a user permanently deletes a record.
+fn existing_source(path: &Path) -> Result<Option<PathBuf>, String> {
+    for candidate in [path.to_owned(), path.with_extension("json.bak")] {
+        if candidate
+            .try_exists()
+            .map_err(|e| format!("检查随记文件失败: {e}"))?
+        {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+fn merge_legacy(path: &Path) -> Result<Store, String> {
+    let folder = path.parent().ok_or("随记目录无效")?;
+    let kits = folder.parent().ok_or("工具目录无效")?;
+    let sticky = existing_source(&folder.join("notes.json"))?;
+    let memos = existing_source(&kits.join("Memos").join("memos.json"))?;
+    let mut store = match sticky {
+        Some(source) => decode_store(&source, true)?,
+        None => Store::default(),
+    };
+    if let Some(source) = memos {
+        let mut ids: HashSet<_> = store.notes.iter().map(|r| r.note.id.clone()).collect();
+        for memo in super::memos::read_legacy(&source)? {
+            let mut id = memo.id;
+            while !ids.insert(id.clone()) {
+                id = Uuid::new_v4().to_string();
+            }
+            let note = NoteData {
+                id,
+                title: memo.title,
+                content: memo.body,
+                tags: memo.tags,
+                category: String::new(),
+                pinned: false,
+                library_pinned: memo.pinned,
+                archived: memo.archived,
+                completed: false,
+                color: "green".into(),
+                created_at: memo.created_at,
+                updated_at: memo.updated_at,
+                trashed_at: memo.trashed_at,
+                revision: memo.revision,
+            };
+            store.notes.push(StoredNote {
+                note,
+                geometry: None,
+            });
+        }
+    }
+    if !store.notes.is_empty() {
+        write_store(path, &store)?;
+    }
     Ok(store)
 }
 
@@ -246,16 +372,14 @@ fn ensure_loaded(inner: &mut Inner, path: &Path) -> Result<(), String> {
     {
         return Ok(());
     }
-    let backup = path.with_extension("json.bak");
-    let store = if path.exists() {
-        // A malformed primary must never be silently replaced with an empty/older store.
-        read_store(path)?
-    } else if backup.exists() {
-        let recovered = read_store(&backup)?;
-        write_store(path, &recovered)?;
-        recovered
+    let store = if let Some(source) = existing_source(path)? {
+        let committed = read_store(&source)?;
+        if source != path {
+            write_store(path, &committed)?;
+        }
+        committed
     } else {
-        Store::default()
+        merge_legacy(path)?
     };
     inner.cache = Some((path.to_path_buf(), store));
     Ok(())
@@ -281,6 +405,9 @@ fn write_store(path: &Path, store: &Store) -> Result<(), String> {
     let backup = path.with_extension("json.bak");
     let backup_temporary = path.with_extension("json.bak.tmp");
     let bytes = serde_json::to_vec(store).map_err(|e| format!("便签序列化失败: {e}"))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err("随记总大小超过 72 MiB，原记录已保留".into());
+    }
     synced_write(&temporary, &bytes)?;
     if path.exists() {
         // Keep the previous committed version. Never move the primary away first:
@@ -299,7 +426,7 @@ fn storage_path(app: &AppHandle) -> Result<PathBuf, String> {
         .layout()?
         .kits
         .join("StickyNotes")
-        .join("notes.json"))
+        .join("records.json"))
 }
 
 fn is_manager(label: &str) -> bool {
@@ -349,9 +476,12 @@ async fn io<T: Send + 'static>(
     let _work = super::launch::keep_native_work(app);
     let manager = app.state::<StickyNoteManager>().inner().clone();
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || operation(manager, storage_path(&app)?))
-        .await
-        .map_err(|e| format!("便签任务失败: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = manager.migration_guard()?;
+        operation(manager.clone(), storage_path(&app)?)
+    })
+    .await
+    .map_err(|e| format!("便签任务失败: {e}"))?
 }
 
 fn view(note: &NoteData, inner: &Inner) -> StickyNote {
@@ -402,9 +532,14 @@ fn seeded_note(seed: StickyNoteSeed, now: i64, trashed: bool) -> NoteData {
         content: seed.content,
         color: seed.color,
         pinned: seed.pinned,
+        tags: seed.tags,
+        category: seed.category,
+        library_pinned: seed.library_pinned,
+        archived: false,
         created_at: now,
         updated_at: now,
         revision: 1,
+        completed: false,
         trashed_at: trashed.then_some(now),
     }
 }
@@ -415,9 +550,10 @@ fn create_seeded_note(
     seed: StickyNoteSeed,
 ) -> Result<StickyNote, String> {
     validate_fields(&seed.title, &seed.content, &seed.color, 1)?;
+    validate_category(&seed.category)?;
     manager.mutate(path, |store, inner| {
         if store.notes.len() >= MAX_NOTES {
-            return Err("最多保存 200 张便签，请先从回收站永久删除不需要的便签".into());
+            return Err("最多保存 700 条随记，请先从回收站永久删除不需要的便签".into());
         }
         let now = Utc::now().timestamp_millis();
         let note = seeded_note(seed, now, false);
@@ -456,11 +592,12 @@ fn import_notes(
     notes: Vec<StickyNoteImport>,
 ) -> Result<Vec<StickyNote>, String> {
     if notes.is_empty() || notes.len() > MAX_NOTES {
-        return Err("一次可导入 1 至 200 张便签".into());
+        return Err("一次可导入 1 至 700 条随记".into());
     }
     // Validate the entire batch before entering the write transaction.
     for note in &notes {
         validate_fields(&note.seed.title, &note.seed.content, &note.seed.color, 1)?;
+        validate_category(&note.seed.category)?;
         if note.trashed_at.is_some_and(|timestamp| timestamp < 0) {
             return Err("导入文件包含无效的回收站时间".into());
         }
@@ -468,14 +605,19 @@ fn import_notes(
     manager.mutate(path, |store, inner| {
         if store.notes.len() + notes.len() > MAX_NOTES {
             return Err(format!(
-                "最多保存 200 张便签，当前还可导入 {} 张",
+                "最多保存 700 条随记，当前还可导入 {} 张",
                 MAX_NOTES.saturating_sub(store.notes.len())
             ));
         }
         let now = Utc::now().timestamp_millis();
         let mut imported = Vec::with_capacity(notes.len());
         for entry in notes {
-            let note = seeded_note(entry.seed, now, entry.trashed_at.is_some());
+            let mut note = seeded_note(entry.seed, now, entry.trashed_at.is_some());
+            note.completed = entry.completed;
+            note.archived = entry.archived;
+            note.created_at = entry.created_at.unwrap_or(now);
+            note.updated_at = entry.updated_at.unwrap_or(now.max(note.created_at));
+            note.trashed_at = entry.trashed_at;
             imported.push(view(&note, inner));
             store.notes.push(StoredNote {
                 note,
@@ -507,9 +649,25 @@ fn save_note(
     path: &Path,
     draft: StickyNoteDraft,
 ) -> Result<StickyNote, String> {
+    persist_draft(manager, path, draft, false)
+}
+
+fn persist_draft(
+    manager: &StickyNoteManager,
+    path: &Path,
+    draft: StickyNoteDraft,
+    from_library: bool,
+) -> Result<StickyNote, String> {
     validate_id(&draft.id)?;
     validate_fields(&draft.title, &draft.content, &draft.color, draft.revision)?;
+    if let Some(category) = draft.category.as_deref() {
+        validate_category(category)?;
+    }
     manager.mutate(path, |store, inner| {
+        // reserve_open takes the same lock. Never race an editor's unsaved text.
+        if from_library && inner.sessions.contains_key(&draft.id) {
+            return Err("便签已在桌面打开，请先关闭小窗再保存".into());
+        }
         if inner.sessions.get(&draft.id) == Some(&Session::Closing) {
             return Err("便签正在关闭，请稍后重试".into());
         }
@@ -531,10 +689,172 @@ fn save_note(
         record.note.content = draft.content;
         record.note.color = draft.color;
         record.note.pinned = draft.pinned;
+        if let Some(tags) = draft.tags {
+            record.note.tags = tags;
+        }
+        if let Some(category) = draft.category {
+            record.note.category = category;
+        }
         record.note.updated_at = Utc::now().timestamp_millis().max(record.note.updated_at);
         record.note.revision += 1;
         Ok(view(&record.note, inner))
     })
+}
+
+#[tauri::command]
+pub(crate) async fn set_sticky_note_completed(
+    window: WebviewWindow,
+    id: String,
+    completed: bool,
+) -> Result<(), String> {
+    authorize_note(&window, &id, true)?;
+    let note_id = id.clone();
+    io(window.app_handle(), move |manager, path| {
+        mark_completed(&manager, &path, &note_id, completed)
+    })
+    .await?;
+    let _ = window.app_handle().emit(
+        "sticky-notes-changed",
+        serde_json::json!({ "id": id, "completed": completed }),
+    );
+    Ok(())
+}
+
+fn mark_completed(
+    manager: &StickyNoteManager,
+    path: &Path,
+    id: &str,
+    completed: bool,
+) -> Result<(), String> {
+    // Completion is independent of the text revision. An open editor's
+    // pending autosave can neither undo this change nor conflict with it.
+    manager.mutate(path, |store, _| {
+        let record = store
+            .notes
+            .iter_mut()
+            .find(|record| record.note.id == id)
+            .ok_or("便签不存在")?;
+        if record.note.trashed_at.is_some() {
+            return Err("请先恢复已删除的便签".into());
+        }
+        record.note.completed = completed;
+        record.note.updated_at = Utc::now().timestamp_millis().max(record.note.updated_at);
+        Ok(())
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Organization {
+    Pin,
+    Unpin,
+    Archive,
+    Unarchive,
+}
+
+fn organize_note(
+    manager: &StickyNoteManager,
+    path: &Path,
+    id: &str,
+    action: Organization,
+) -> Result<(), String> {
+    // Like completion, these flags are independent of the text revision.
+    manager.mutate(path, |store, _| {
+        let record = store
+            .notes
+            .iter_mut()
+            .find(|record| record.note.id == id)
+            .ok_or("随记不存在")?;
+        let note = &mut record.note;
+        if note.trashed_at.is_some() {
+            return Err("请先恢复回收站中的随记".into());
+        }
+        match action {
+            Organization::Pin => note.library_pinned = true,
+            Organization::Unpin => note.library_pinned = false,
+            Organization::Archive => note.archived = true,
+            Organization::Unarchive => note.archived = false,
+        }
+        note.updated_at = Utc::now().timestamp_millis().max(note.updated_at);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn set_sticky_note_organization(
+    window: WebviewWindow,
+    id: String,
+    action: Organization,
+) -> Result<(), String> {
+    authorize_manager(&window)?;
+    require_enabled(window.app_handle())?;
+    validate_id(&id)?;
+    let note_id = id.clone();
+    io(window.app_handle(), move |manager, path| {
+        organize_note(&manager, &path, &note_id, action)
+    })
+    .await?;
+    emit_changed(window.app_handle(), &id);
+    Ok(())
+}
+
+fn update_note_category(
+    manager: &StickyNoteManager,
+    path: &Path,
+    id: &str,
+    category: String,
+) -> Result<(), String> {
+    validate_category(&category)?;
+    manager.mutate(path, |store, _| {
+        let record = store
+            .notes
+            .iter_mut()
+            .find(|record| record.note.id == id)
+            .ok_or("随记不存在")?;
+        if record.note.trashed_at.is_some() {
+            return Err("请先恢复回收站中的随记".into());
+        }
+        record.note.category = category;
+        record.note.updated_at = Utc::now().timestamp_millis().max(record.note.updated_at);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn set_sticky_note_category(
+    window: WebviewWindow,
+    id: String,
+    category: String,
+) -> Result<(), String> {
+    authorize_note(&window, &id, true)?;
+    require_enabled(window.app_handle())?;
+    validate_category(&category)?;
+    let note_id = id.clone();
+    let next_category = category.clone();
+    io(window.app_handle(), move |manager, path| {
+        update_note_category(&manager, &path, &note_id, next_category)
+    })
+    .await?;
+    let _ = window.app_handle().emit(
+        "sticky-notes-changed",
+        serde_json::json!({ "id": id, "category": category }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn update_library_sticky_note(
+    window: WebviewWindow,
+    draft: StickyNoteDraft,
+) -> Result<StickyNote, String> {
+    authorize_manager(&window)?;
+    require_enabled(window.app_handle())?;
+    let note = io(window.app_handle(), move |manager, path| {
+        persist_draft(&manager, &path, draft, true)
+    })
+    .await?;
+    emit_changed(window.app_handle(), &note.note.id);
+    Ok(note)
 }
 
 #[tauri::command]
@@ -674,13 +994,7 @@ fn build_note_window(app: &AppHandle, record: &StoredNote) -> Result<WebviewWind
     Ok(window)
 }
 
-#[tauri::command]
-pub(crate) async fn open_sticky_note(window: WebviewWindow, id: String) -> Result<(), String> {
-    let _work = super::launch::keep_native_work(window.app_handle());
-    authorize_manager(&window)?;
-    validate_id(&id)?;
-    let app = window.app_handle();
-    require_enabled(app)?;
+async fn open_reserved_note_window(app: &AppHandle, id: String) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(&format!("{LABEL_PREFIX}{id}")) {
         let manager = app.state::<StickyNoteManager>();
         let ready = manager
@@ -739,6 +1053,49 @@ pub(crate) async fn open_sticky_note(window: WebviewWindow, id: String) -> Resul
     }
     emit_changed(app, &id);
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn open_sticky_note(window: WebviewWindow, id: String) -> Result<(), String> {
+    let _work = super::launch::keep_native_work(window.app_handle());
+    authorize_manager(&window)?;
+    validate_id(&id)?;
+    let app = window.app_handle();
+    require_enabled(app)?;
+    open_reserved_note_window(app, id).await
+}
+
+fn is_note_window_label(label: &str) -> bool {
+    label
+        .strip_prefix(LABEL_PREFIX)
+        .is_some_and(|suffix| validate_id(suffix).is_ok())
+}
+
+#[tauri::command]
+pub(crate) async fn create_sibling_sticky_note(
+    window: WebviewWindow,
+    seed: Option<StickyNoteSeed>,
+) -> Result<StickyNote, String> {
+    let _work = super::launch::keep_native_work(window.app_handle());
+    if !is_manager(window.label()) && !is_note_window_label(window.label()) {
+        return Err("当前窗口不能新建便签".into());
+    }
+    let app = window.app_handle();
+    require_enabled(app)?;
+    {
+        let manager = app.state::<StickyNoteManager>();
+        let inner = manager.0.lock().map_err(|_| "便签状态不可用")?;
+        if inner.sessions.len() >= MAX_WINDOWS {
+            return Err("最多同时打开 8 张便签，请先关闭不需要的便签".into());
+        }
+    }
+    let note = io(app, move |manager, path| {
+        create_seeded_note(&manager, &path, seed.unwrap_or_default())
+    })
+    .await?;
+    emit_changed(app, &note.note.id);
+    open_reserved_note_window(app, note.note.id.clone()).await?;
+    Ok(note)
 }
 
 async fn animate_window_size(
@@ -1088,7 +1445,7 @@ mod tests {
             Self(std::env::temp_dir().join(format!("dtkit-sticky-test-{}", Uuid::new_v4())))
         }
         fn path(&self) -> PathBuf {
-            self.0.join("notes.json")
+            self.0.join("StickyNotes").join("records.json")
         }
     }
     impl Drop for TestDir {
@@ -1104,6 +1461,8 @@ mod tests {
             content: content.into(),
             color: "green".into(),
             pinned: false,
+            tags: None,
+            category: None,
             revision: note.note.revision,
         }
     }
@@ -1115,7 +1474,12 @@ mod tests {
                 content: "- [ ] 待办\n多行内容 📝".into(),
                 color: "blue".into(),
                 pinned: false,
+                ..StickyNoteSeed::default()
             },
+            created_at: None,
+            updated_at: None,
+            archived: false,
+            completed: false,
             trashed_at: None,
         }
     }
@@ -1171,12 +1535,13 @@ mod tests {
         assert!(result
             .iter()
             .all(|note| note.note.revision == 1 && !note.opened));
-        assert!(result.iter().all(|note| note.note.created_at > 2));
+        assert_eq!(result[0].note.created_at, 1);
+        assert_eq!(result[0].note.updated_at, 2);
         assert_eq!(result[0].note.content, "line one\nline two 📝");
         assert_eq!(result[0].note.color, "purple");
         assert!(!result[0].note.pinned);
         assert!(result[0].note.trashed_at.is_none());
-        assert_eq!(result[1].note.trashed_at, Some(result[1].note.created_at));
+        assert_eq!(result[1].note.trashed_at, Some(123));
         assert_eq!(result[1].note.color, "yellow");
         let store = read_store(&dir.path()).unwrap();
         assert_eq!(store.notes.len(), 3);
@@ -1191,7 +1556,7 @@ mod tests {
         create_note(&manager, &dir.path()).unwrap();
         let before = fs::read(dir.path()).unwrap();
         let mut invalid = imported("invalid");
-        invalid.seed.content = "📝".repeat(10_001);
+        invalid.seed.content = "📝".repeat(MAX_CONTENT / 2 + 1);
         assert!(import_notes(&manager, &dir.path(), vec![imported("valid"), invalid]).is_err());
         let mut invalid_trash = imported("bad timestamp");
         invalid_trash.trashed_at = Some(-1);
@@ -1209,6 +1574,122 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fs::read(dir.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn both_legacy_files_merge_once_and_keep_window_and_memo_fields() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let sticky = path.with_file_name("notes.json");
+        let memos = dir.0.join("Memos/memos.json");
+        let id = Uuid::new_v4().to_string();
+        let original = serde_json::json!({"version":1,"notes":[{
+            "id":id, "title":"旧便签", "content":"内容", "color":"blue", "pinned":true,
+            "revision":2, "createdAt":1, "updatedAt":2, "completed":true, "trashedAt":null,
+            "geometry":{"x":25,"y":28,"width":300,"height":280}
+        }]})
+        .to_string();
+        let memo = serde_json::json!({"version":1,"notes":[{
+            "id":id, "title":"长备忘录", "body":"长".repeat(100_000), "pinned":true,
+            "revision":4, "createdAt":5, "updatedAt":8, "tags":["工作","one two"], "archived":true, "trashedAt":7
+        }]}).to_string();
+        fs::create_dir_all(sticky.parent().unwrap()).unwrap();
+        fs::create_dir_all(memos.parent().unwrap()).unwrap();
+        fs::write(&sticky, &original).unwrap();
+        fs::write(&memos, &memo).unwrap();
+        let manager = StickyNoteManager::default();
+        let imported_id = manager
+            .read(&path, |store, _| {
+                assert_eq!(store.notes.len(), 2);
+                let first = &store.notes[0];
+                assert_eq!(first.note.id, id);
+                assert!(first.note.completed && first.note.pinned && first.note.library_pinned);
+                assert_eq!(first.geometry.unwrap().width, 300);
+                let second = &store.notes[1].note;
+                assert_ne!(second.id, id);
+                assert_eq!(second.content.chars().count(), 100_000);
+                assert_eq!(second.tags, ["工作", "one two"]);
+                assert!(second.library_pinned && second.archived && !second.pinned);
+                assert_eq!(
+                    (
+                        second.created_at,
+                        second.updated_at,
+                        second.revision,
+                        second.trashed_at
+                    ),
+                    (5, 8, 4, Some(7))
+                );
+                Ok(second.id.clone())
+            })
+            .unwrap();
+        archive_note(&manager, &path, &imported_id, ArchiveAction::Delete).unwrap();
+        manager.invalidate();
+        manager
+            .read(&path, |store, _| {
+                assert_eq!(store.notes.len(), 1);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(fs::read_to_string(sticky).unwrap(), original);
+        assert_eq!(fs::read_to_string(memos).unwrap(), memo);
+    }
+
+    #[test]
+    fn damaged_legacy_data_never_commits_a_partial_library() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let memos = dir.0.join("Memos/memos.json");
+        fs::create_dir_all(memos.parent().unwrap()).unwrap();
+        fs::write(&memos, b"bad").unwrap();
+        fs::write(
+            memos.with_extension("json.bak"),
+            br#"{"version":1,"notes":[]}"#,
+        )
+        .unwrap();
+        let manager = StickyNoteManager::default();
+        assert!(create_note(&manager, &path).is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&memos).unwrap(), b"bad");
+        fs::remove_file(&memos).unwrap();
+        assert!(create_note(&manager, &path).is_ok());
+        assert!(!memos.exists());
+    }
+
+    #[test]
+    fn organization_survives_desktop_autosave_and_trash_restore() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let manager = StickyNoteManager::default();
+        let note = create_seeded_note(
+            &manager,
+            &path,
+            StickyNoteSeed {
+                tags: vec!["标签".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let id = &note.note.id;
+        reserve_open(&manager, &path, id).unwrap();
+        organize_note(&manager, &path, id, Organization::Pin).unwrap();
+        organize_note(&manager, &path, id, Organization::Archive).unwrap();
+        let saved = save_note(&manager, &path, draft(&note, "autosave")).unwrap();
+        assert!(
+            saved.note.archived
+                && saved.note.library_pinned
+                && !saved.note.pinned
+                && !saved.note.completed
+        );
+        assert_eq!(saved.note.tags, ["标签"]);
+        manager.remove_session(id);
+        archive_note(&manager, &path, id, ArchiveAction::Trash).unwrap();
+        assert!(organize_note(&manager, &path, id, Organization::Unarchive).is_err());
+        archive_note(&manager, &path, id, ArchiveAction::Restore).unwrap();
+        assert!(read_store(&path).unwrap().notes[0].note.archived);
+        organize_note(&manager, &path, id, Organization::Unpin).unwrap();
+        organize_note(&manager, &path, id, Organization::Unarchive).unwrap();
+        let final_note = &read_store(&path).unwrap().notes[0].note;
+        assert!(!final_note.archived && !final_note.library_pinned && !final_note.pinned);
     }
 
     #[test]
@@ -1238,6 +1719,44 @@ mod tests {
         assert!(!inner.sessions.contains_key(&id));
         assert!(!inner.collapsed_sizes.contains_key(&id));
         assert!(!inner.window_transitions.contains(&id));
+    }
+
+    #[test]
+    fn completion_survives_autosave_reopen_and_restore() {
+        let dir = TestDir::new();
+        let manager = StickyNoteManager::default();
+        let path = dir.path();
+        let note = create_note(&manager, &path).unwrap();
+        let id = &note.note.id;
+        reserve_open(&manager, &path, id).unwrap();
+        mark_completed(&manager, &path, id, true).unwrap();
+        let saved = save_note(&manager, &path, draft(&note, "still editable")).unwrap();
+        assert!(saved.note.completed);
+        manager.remove_session(id);
+        archive_note(&manager, &path, id, ArchiveAction::Trash).unwrap();
+        assert!(mark_completed(&manager, &path, id, false).is_err());
+        archive_note(&manager, &path, id, ArchiveAction::Restore).unwrap();
+        assert!(read_store(&path).unwrap().notes[0].note.completed);
+        mark_completed(&manager, &path, id, false).unwrap();
+        let stored = read_store(&path).unwrap();
+        assert!(!stored.notes[0].note.completed);
+        assert_eq!(stored.notes[0].note.content, "still editable");
+    }
+
+    #[test]
+    fn library_edits_require_a_closed_note_and_current_revision() {
+        let dir = TestDir::new();
+        let manager = StickyNoteManager::default();
+        let note = create_note(&manager, &dir.path()).unwrap();
+        let edit = || persist_draft(&manager, &dir.path(), draft(&note, "修改正文"), true);
+        reserve_open(&manager, &dir.path(), &note.note.id).unwrap();
+        assert!(edit().unwrap_err().contains("小窗"));
+        manager.remove_session(&note.note.id);
+        let saved = edit().unwrap();
+        assert_eq!(saved.note.content, "修改正文");
+        assert_eq!(saved.note.revision, 2);
+        assert!(!saved.opened);
+        assert!(edit().unwrap_err().contains("其他位置"));
     }
 
     #[test]
@@ -1415,9 +1934,9 @@ mod tests {
         assert!(validate_id("../notes").is_err());
         assert!(validate_fields("", "", "red", 1).is_err());
         assert!(validate_fields("", "", "yellow", 0).is_err());
-        assert!(validate_fields(&"a".repeat(81), "", "yellow", 1).is_err());
-        assert!(validate_fields("", &"a".repeat(20_001), "yellow", 1).is_err());
-        assert!(validate_fields("", &"📝".repeat(10_001), "yellow", 1).is_err());
+        assert!(validate_fields(&"a".repeat(MAX_TITLE + 1), "", "yellow", 1).is_err());
+        assert!(validate_fields("", &"a".repeat(MAX_CONTENT + 1), "yellow", 1).is_err());
+        assert!(validate_fields("", &"📝".repeat(MAX_CONTENT / 2 + 1), "yellow", 1).is_err());
         let dir = TestDir::new();
         let manager = StickyNoteManager::default();
         for _ in 0..MAX_WINDOWS {
@@ -1481,5 +2000,50 @@ mod tests {
         .unwrap();
         assert_eq!(left.x, -1900);
         assert!(clamp_geometry(left, &[]).is_none());
+    }
+
+    #[test]
+    fn category_validates_and_persists_independently_from_desktop_autosave() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let manager = StickyNoteManager::default();
+        assert!(validate_category("加急").is_ok());
+        assert!(validate_category("").is_ok());
+        assert!(validate_category(" 加急").is_err());
+        assert!(validate_category(&"类".repeat(MAX_CATEGORY + 1)).is_err());
+        assert!(validate_category("坏\0类").is_err());
+
+        let note = create_seeded_note(
+            &manager,
+            &path,
+            StickyNoteSeed {
+                category: "待做".into(),
+                tags: vec!["日常".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(note.note.category, "待做");
+        reserve_open(&manager, &path, &note.note.id).unwrap();
+        update_note_category(&manager, &path, &note.note.id, "加急".into()).unwrap();
+        let saved = save_note(&manager, &path, draft(&note, "桌面编辑正文")).unwrap();
+        assert_eq!(saved.note.category, "加急");
+        assert_eq!(saved.note.tags, ["日常"]);
+
+        let mut with_meta = draft(&saved, "桌面更新标签和分类");
+        with_meta.tags = Some(vec!["日常".into(), "重点".into()]);
+        with_meta.category = Some("灵感".into());
+        let saved2 = save_note(&manager, &path, with_meta).unwrap();
+        assert_eq!(saved2.note.tags, ["日常", "重点"]);
+        assert_eq!(saved2.note.category, "灵感");
+
+        manager.remove_session(&note.note.id);
+        archive_note(&manager, &path, &note.note.id, ArchiveAction::Trash).unwrap();
+        assert!(update_note_category(&manager, &path, &note.note.id, "加急".into()).is_err());
+        assert!(is_note_window_label(&format!(
+            "{LABEL_PREFIX}{}",
+            note.note.id
+        )));
+        assert!(!is_note_window_label("sticky-note-invalid"));
     }
 }

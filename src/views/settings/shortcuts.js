@@ -56,7 +56,7 @@ function renderOverview(container, bindings, toolNames, callbacks) {
     if (!list.length) {
         const empty = document.createElement('div');
         empty.className = 'shortcut-overview-empty';
-        empty.textContent = '在上方或任意工具顶部「页面工具」面板录制热键后，将在此集中展示生效状态与冲突排查。';
+        empty.textContent = '在上方或任意工具顶部「页面设置」面板录制热键后，将在此集中展示生效状态与冲突排查。';
         container.replaceChildren(header, empty);
         return;
     }
@@ -235,7 +235,7 @@ class ShortcutManager {
         };
         window.addEventListener('pagehide', () => this.destroy(), { once: true });
         const status = document.getElementById('shortcutStatus');
-        if (status) status.textContent = '桌面空间启用后首次绑定 Ctrl + Alt + D。各工具的专属快捷键位于页面工具面板。';
+        if (status) status.textContent = '桌面空间启用后首次绑定 Ctrl + Alt + D。各工具的专属快捷键位于页面设置面板。';
     }
 
     destroy() {

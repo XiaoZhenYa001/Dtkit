@@ -12,9 +12,9 @@ import {
 } from '../src/tools/toolRegistry.js';
 
 test('startup registers metadata without loading tool implementations', () => {
-    assert.equal(toolManifests.length, 32);
+    assert.equal(toolManifests.length, 31);
     assert.equal(new Set(toolManifests.map(tool => tool.id)).size, toolManifests.length);
-    assert.equal(getAllTools({ includePrimary: true }).length, 31);
+    assert.equal(getAllTools({ includePrimary: true }).length, 30);
     assert.equal(getAllTools({ includePrimary: true, includeInternal: true }).length, toolManifests.length);
     assert.ok(!getAllTools().some(tool => tool.id === 'password-vault'));
     assert.ok(toolManifests.every(tool => !isToolLoaded(tool.id)));
@@ -22,8 +22,10 @@ test('startup registers metadata without loading tool implementations', () => {
         toolManifests.filter(tool => tool.status === 'planned').map(tool => tool.id),
         ['image-compressor', 'favicon-generator']
     );
-    assert.equal(toolManifests.filter(tool => tool.status === 'ready' && tool.surface !== 'internal').length, 29);
-    assert.equal(getTool('memo').status, 'ready');
+    assert.equal(toolManifests.filter(tool => tool.status === 'ready' && tool.surface !== 'internal').length, 28);
+    assert.equal(getTool('memo'), null);
+    assert.equal(getTool('sticky-notes').name, '随记');
+    assert.match(getTool('sticky-notes').description, /备忘录.*便签/);
     assert.equal(getTool('text-diff').status, 'ready');
 });
 

@@ -177,6 +177,202 @@ test('replacing an in-flight preview quietly cancels it and only schedules the c
     }
 });
 
+test('preview listener reports start, natural completion and manual stop without leaking ended listeners', async () => {
+    const saved = Object.fromEntries(['window', 'Audio', 'setTimeout', 'clearTimeout']
+        .map(key => [key, globalThis[key]]));
+    const audios = [];
+    class FakeEventAudio extends EventTarget {
+        constructor() { super(); audios.push(this); }
+        async play() { this.playing = true; }
+        pause() { this.playing = false; }
+    }
+    globalThis.window = {};
+    globalThis.Audio = FakeEventAudio;
+    globalThis.setTimeout = () => 1;
+    globalThis.clearTimeout = () => {};
+    const events = [];
+    const manager = new AlarmAudioManager();
+    manager.setPreviewListener(path => events.push(path));
+    try {
+        await manager.preview('music-1.wav');
+        assert.equal(manager.previewPath, 'music-1.wav');
+        audios[0].dispatchEvent(new Event('ended'));
+        assert.equal(manager.previewPath, '');
+        await manager.preview('music-2.wav');
+        manager.stopPreview();
+        audios[1].dispatchEvent(new Event('ended'));
+        assert.deepEqual(events, ['music-1.wav', '', 'music-2.wav', '']);
+    } finally {
+        manager.setPreviewListener(null);
+        manager.stopPreview();
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+        }
+    }
+});
+
+test('startTaskAudio falls back to read_alarm_audio Blob and native Windows MediaPlayer when WebView autoplay is blocked', async t => {
+    t.mock.method(console, 'error', () => {});
+    const saved = Object.fromEntries(['window', 'document', 'Audio', 'URL']
+        .map(key => [key, globalThis[key]]));
+    const invoked = [];
+    const createdBlobs = [];
+    const revokedBlobs = [];
+    const elements = [];
+    const createNode = () => Object.assign(new EventTarget(), {
+        className: '', isConnected: true,
+        classList: { add() {} },
+        remove() { this.isConnected = false; },
+        setAttribute() {},
+        contains() { return false; },
+        focus() {},
+        querySelector() { return null; }
+    });
+    globalThis.document = {
+        activeElement: null,
+        createElement: createNode,
+        getElementById: id => elements.find(node => node.id === id && node.isConnected) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        body: { appendChild(node) { elements.push(node); } }
+    };
+    globalThis.URL = {
+        createObjectURL(blob) {
+            const url = `blob:alarm-test-${createdBlobs.length + 1}`;
+            createdBlobs.push({ url, size: blob.size, type: blob.type });
+            return url;
+        },
+        revokeObjectURL(url) { revokedBlobs.push(url); }
+    };
+    class BlockedAutoplayAudio extends EventTarget {
+        readyState = 2;
+        async play() { throw new DOMException('play() blocked by autoplay policy', 'NotAllowedError'); }
+        pause() {}
+        load() {}
+    }
+    globalThis.Audio = BlockedAutoplayAudio;
+    globalThis.window = {
+        __TAURI__: {
+            core: {
+                convertFileSrc: path => `http://asset.localhost/${encodeURIComponent(path)}`,
+                invoke: async (command, args) => {
+                    invoked.push({ command, args });
+                    if (command === 'read_alarm_audio') return new Uint8Array([82, 73, 70, 70]).buffer;
+                    if (command === 'play_background_alarm_audio') return true;
+                    if (command === 'stop_background_alarm_audio') return true;
+                    return null;
+                }
+            }
+        }
+    };
+
+    const manager = new AlarmAudioManager();
+    try {
+        const started = await manager.startTaskAudio({
+            id: 'autoplay-blocked',
+            name: '12',
+            __backendTriggered: true,
+            config: { audioPath: 'D:\\DtKit\\Kits\\Alarm\\dtkit-林间微风.wav', audioName: '林间微风' }
+        });
+        assert.equal(started, true);
+        assert.equal(manager.hasActiveAudio, true);
+        assert.equal(createdBlobs.length, 1);
+        assert.equal(createdBlobs[0].type, 'audio/wav');
+        assert.equal(revokedBlobs.length, 1, 'failed Blob URL must be revoked before switching to native playback');
+        assert.deepEqual(invoked.map(item => item.command), ['read_alarm_audio', 'play_background_alarm_audio']);
+        assert.ok(document.getElementById('alarm-toast-autoplay-blocked'), 'stop popup stays visible while native audio plays');
+
+        manager.stop('autoplay-blocked');
+        await Promise.resolve();
+        assert.equal(invoked.at(-1).command, 'stop_background_alarm_audio');
+        assert.equal(invoked.at(-1).args.taskId, 'autoplay-blocked');
+
+        // When Rust already started native audio (hidden/minimized tray window),
+        // do not start duplicate WebView playback; stopping still invokes native stop.
+        invoked.length = 0;
+        const adopted = await manager.startTaskAudio({
+            id: 'tray-native',
+            name: '托盘提醒',
+            __backendTriggered: true,
+            nativeAudioStarted: true,
+            config: { audioPath: 'D:\\DtKit\\Kits\\Alarm\\dtkit-林间微风.wav', audioName: '林间微风' }
+        });
+        assert.equal(adopted, true);
+        assert.deepEqual(invoked, []);
+        manager.stop('tray-native');
+        await Promise.resolve();
+        assert.equal(invoked[0]?.command, 'stop_background_alarm_audio');
+        assert.equal(invoked[0]?.args?.taskId, 'tray-native');
+    } finally {
+        manager.stopAll();
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+        }
+    }
+});
+
+test('main-window playback invokes global timers without Illegal invocation when tool runtime timers are absent', async () => {
+    const saved = Object.fromEntries(['window', 'document', 'Audio', 'setTimeout', 'clearTimeout']
+        .map(key => [key, globalThis[key]]));
+    const activeTimers = new Set();
+    let seq = 0;
+    function strictSetTimeout(callback, delay) {
+        if (this !== undefined && this !== globalThis) {
+            throw new TypeError('Illegal invocation');
+        }
+        const id = ++seq;
+        activeTimers.add({ id, callback, delay });
+        return id;
+    }
+    function strictClearTimeout(id) {
+        if (this !== undefined && this !== globalThis) {
+            throw new TypeError('Illegal invocation');
+        }
+        for (const entry of activeTimers) if (entry.id === id) activeTimers.delete(entry);
+    }
+    class ReadyAudio extends EventTarget {
+        readyState = 2;
+        async play() { this.playing = true; }
+        pause() { this.playing = false; }
+        load() {}
+    }
+    const elements = [];
+    const node = () => Object.assign(new EventTarget(), {
+        className: '', isConnected: true, classList: { add() {} },
+        remove() { this.isConnected = false; }, setAttribute() {},
+        contains() { return false; }, focus() {}, querySelector() { return null; }
+    });
+    globalThis.window = {};
+    globalThis.document = {
+        activeElement: null, createElement: node,
+        getElementById: id => elements.find(item => item.id === id && item.isConnected) || null,
+        querySelector: () => null, querySelectorAll: () => [],
+        body: { appendChild(item) { elements.push(item); } }
+    };
+    globalThis.Audio = ReadyAudio;
+    globalThis.setTimeout = strictSetTimeout;
+    globalThis.clearTimeout = strictClearTimeout;
+    const manager = new AlarmAudioManager();
+    try {
+        const started = await manager.startTaskAudio({
+            id: 'main-window-sound',
+            name: '主窗口响铃',
+            __backendTriggered: true,
+            config: { audioPath: 'dtkit-林间微风.wav', audioName: '林间微风' }
+        });
+        assert.equal(started, true);
+        assert.equal(manager.currentController?.audio?.playing, true);
+        assert.equal([...activeTimers].some(entry => entry.delay === 7 * 60 * 1000), true);
+        manager.stop('main-window-sound');
+        assert.equal([...activeTimers].some(entry => entry.delay === 7 * 60 * 1000), false);
+    } finally {
+        manager.stopAll();
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+        }
+    }
+});
+
 test('a suspended alarm still times out audio loading and stops playback, while disposal cancels timers', async () => {
     const saved = Object.fromEntries(['window', 'document', 'Audio', 'setTimeout', 'clearTimeout']
         .map(key => [key, globalThis[key]]));

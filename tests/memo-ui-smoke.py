@@ -39,160 +39,158 @@ def assert_text_contrast(locator):
     ratio = (high + .05) / (low + .05)
     assert ratio >= 4.5, (colors, background, ratio)
 
-# localStorage provides a shared mock disk, not the production storage mechanism.
-# The storage event models native notifications to other windows.
-MOCK = multi.MOCK + r"""
+spec = importlib.util.spec_from_file_location("library", Path(__file__).with_name("sticky-notes-library-ui-smoke.py"))
+library = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(library)
+
+# Share the same simulated disk across two windows, using the sticky editor IPC fixture.
+MOCK = library.MOCK + r"""
 (() => {
-  const invoke = window.__TAURI__.core.invoke;
-  const key = '__memo_test_disk';
-  const get = () => JSON.parse(localStorage.getItem(key) || '[]');
-  const fire = id => {
-    for (const callback of window.__multiListeners['memos-changed'] || []) callback({payload:{id}});
-  };
-  window.addEventListener('storage', event => { if (event.key === key) fire(null); });
-  window.__TAURI__.core.invoke = async (command, args = {}) => {
-    if (!['list_memos','create_memo','update_memo','set_memo_state','delete_memo_permanently'].includes(command)) return invoke(command,args);
-    window.__multiCalls.push({command,args:structuredClone(args)});
-    if (window.__memoDelay && command === 'create_memo') await new Promise(resolve => {window.__memoResume = resolve;});
-    const notes = get();
-    if (command === 'list_memos') return structuredClone(notes);
-    let note;
-    if (command === 'create_memo') {
-      const now = Date.now();
-      note = {id:crypto.randomUUID(),...args.seed,pinned:false,archived:false,trashedAt:null,createdAt:now,updatedAt:now,revision:1};
-      notes.push(note);
-    } else {
-      const draft = args.draft || args;
-      note = notes.find(n => n.id === draft.id);
-      if (!note || note.revision !== draft.revision) throw '备忘录版本冲突，请重新读取后处理未保存的内容';
-      if (command === 'update_memo') Object.assign(note,{title:draft.title,body:draft.body,tags:draft.tags});
-      if (command === 'set_memo_state') {
-        if (args.action === 'pin') note.pinned = true;
-        if (args.action === 'unpin') note.pinned = false;
-        if (args.action === 'archive') note.archived = true;
-        if (args.action === 'unarchive') note.archived = false;
-        if (args.action === 'trash') note.trashedAt = Date.now();
-        if (args.action === 'restore') note.trashedAt = null;
-      }
-      if (command === 'delete_memo_permanently') notes.splice(notes.indexOf(note),1);
-      note.revision++; note.updatedAt = Date.now();
-    }
-    localStorage.setItem(key, JSON.stringify(notes));
-    fire(note.id);
-    return command === 'delete_memo_permanently' ? null : structuredClone(note);
-  };
+    const key = '__memo_test_disk';
+    Object.defineProperty(window, '__noteItems', {
+        configurable: true,
+        get() { return JSON.parse(localStorage.getItem(key) || '[]'); },
+        set(notes) { localStorage.setItem(key, JSON.stringify(notes)); }
+    });
+    addEventListener('storage', event => { if (event.key === key) window.__notesEmit(''); });
+    const base = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args = {}) => {
+        if (command !== 'create_sticky_note') return base(command, args);
+        if (window.__memoDelay) await new Promise(resolve => {window.__memoResume = resolve;});
+        const note = window.__note({id:crypto.randomUUID(),libraryPinned:false,...args.seed});
+        window.__noteItems = [note, ...window.__noteItems];
+        window.__notesEmit(note.id);
+        return note;
+    };
 })();
 """
 
-def open_tool(context, base, errors, instance):
+
+def open_tool(context, base, errors, instance, tool='memo'):
     page = context.new_page()
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    page.goto(base + f'/quick.html?kind=tool&toolId=memo&instanceId={instance}', wait_until='networkidle')
-    page.wait_for_function('() => window.__DTKIT_TOOL_PAGE__?.ready')
-    expect(page.locator('#composeBody')).to_be_visible()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(base + f'/quick.html?kind=tool&toolId={tool}&instanceId={instance}', wait_until='networkidle')
+    expect(page.locator('#notesList')).to_have_attribute('data-layout', 'timeline' if tool == 'memo' else 'grid')
     return page
 
 
 def test_workflows(context, base, errors):
+    home = context.new_page()
+    home.add_init_script("localStorage.setItem('dtkit_favorites', JSON.stringify(['memo','sticky-notes']))")
+    home.goto(base, wait_until='networkidle')
+    for name in ('便签','备忘录','随记'):
+        home.locator('#searchInput').fill(name)
+        expect(home.locator('[data-tool-id="sticky-notes"] .tool-card__title')).to_have_text('随记')
+        expect(home.locator('[data-tool-id="memo"]')).to_have_count(0)
+        expect(home.locator('[data-tool-id="sticky-notes"] .tool-card__favorite--active')).to_have_count(1)
+    home.close()
     page = open_tool(context, base, errors, 'memo-test-a')
-    page.locator('#composeBody').fill('需要记录的文字\n- [ ] 第一项')
-    page.locator('#publishButton').click()
-    expect(page.locator('#feed')).to_contain_text('需要记录的文字')
-    page.locator('#searchInput').fill('不存在的词')
-    expect(page.locator('#feed')).not_to_contain_text('需要记录的文字')
-    page.locator('#searchInput').fill('需要记录')
-    expect(page.locator('#feed')).to_contain_text('需要记录的文字')
-    page.locator('#searchInput').fill('')
-    page.locator('#feed [data-action="edit"]').first.click()
-    expect(page.locator('#editDialog')).to_be_visible()
-    page.locator('#editorBody').fill('修改后的内容')
-    page.locator('#editorDone').click()
-    expect(page.locator('#feed')).to_contain_text('修改后的内容')
-    page.reload(wait_until='networkidle')
-    expect(page.locator('#feed')).to_contain_text('修改后的内容')
-    page.locator('#feed [data-action="archive"]').first.click()
-    page.locator('#filters [data-filter="archive"]').click()
-    expect(page.locator('#feed')).to_contain_text('修改后的内容')
-    page.locator('#feed [data-action="unarchive"]').first.click()
-    page.locator('#filters [data-filter="all"]').click()
-    expect(page.locator('#feed')).to_contain_text('修改后的内容')
-    second = open_tool(context, base, errors, 'memo-test-b')
-    expect(second.locator('#feed')).to_contain_text('修改后的内容')
-    page.locator('#feed [data-action="trash"]').first.click()
-    page.locator('#filters [data-filter="trash"]').click()
-    expect(page.locator('#feed')).to_contain_text('修改后的内容')
-    page.locator('#feed [data-action="restore"]').click()
-    page.locator('#filters [data-filter="all"]').click()
-    expect(page.locator('#feed')).to_contain_text('修改后的内容')
-    expect(second.locator('#feed')).to_contain_text('修改后的内容')
-    # An outdated editor cannot overwrite a newer edit; preserve it for saving separately.
-    page.locator('#feed [data-action="edit"]').first.click()
-    second.locator('#feed [data-action="edit"]').first.click()
-    page.locator('#editorBody').fill('窗口一的未保存内容')
-    second.locator('#editorBody').fill('窗口二的更新')
-    second.locator('#editorDone').click()
-    expect(second.locator('#feed')).to_contain_text('窗口二的更新')
-    page.locator('#editorDone').click()
-    expect(page.locator('#editorStatus')).to_contain_text('版本冲突')
-    expect(page.locator('#editorBody')).to_have_value('窗口一的未保存内容')
-    expect(page.locator('#saveAsNew')).to_be_visible()
-    page.locator('#saveAsNew').click()
-    expect(page.locator('#feed')).to_contain_text('窗口一的未保存内容')
-    expect(page.locator('#feed')).to_contain_text('窗口二的更新')
-    # A storage failure must not allow closing the only copy of an edit.
-    page.locator('#feed [data-action="edit"]').first.click()
+    feed = page.locator('#notesList')
+    page.evaluate("""localStorage.setItem('dtkit.memo.compose.previous', JSON.stringify({
+      title:'旧草稿', body:'需要记录的文字', tags:'历史', time:Date.now()}))""")
+    page.locator('#notesCreate').click()
+    page.locator('#notesRecover').click()
+    page.locator('#notesConfirmAccept').click()
+    expect(page.locator('#notesComposeContent')).to_have_value('需要记录的文字')
+    expect(page.locator('#notesComposeTags')).to_have_value('历史')
+    page.locator('#notesComposeTitle').fill('迭代计划')
+    page.locator('#notesComposeTags').fill('工作 设计')
+    page.locator('#notesComposeContent').fill('**本周**要做的事 #进度\n- [ ] 设计评审\n- [x] 同步记录\n<img src=x>')
+    page.locator('#notesFocus').click()
+    page.locator('#notesPreview').click()
+    expect(page.locator('#notesPreviewBody strong')).to_have_text('本周')
+    expect(page.locator('#notesPreviewBody img')).to_have_count(0)
+    page.locator('#notesComposeSubmit').click()
+    expect(feed).to_contain_text('迭代计划')
+    assert page.evaluate("localStorage.getItem('dtkit.memo.compose.previous')") is None
+    note_id = feed.locator('[data-note-id]').get_attribute('data-note-id')
+    record = library.card(page, note_id)
+    record.locator('[data-task-line="1"]').check()
+    expect(record.locator('.notes-card__progress')).to_contain_text('2/2')
+    page.locator('#notesSearch').fill('不存在的词')
+    expect(record).to_have_count(0)
+    page.locator('#notesSearch').fill('#工作 进度')
+    expect(record).to_be_visible()
+    page.locator('#notesSearch').fill('')
+    page.locator('#notesDate').click()
+    page.locator('[data-month="-1"]').click()
+    page.locator('[data-month="1"]').click()
+    page.locator('#notesDays button:has(i)').click()
+    expect(page.locator('#notesClearDate')).to_be_visible()
+    expect(record).to_be_visible()
+    page.locator('#notesClearDate').click()
+    library.menu_action(page, note_id, 'pin')
+    expect(page.locator('#notesPinnedCount')).to_have_text('1')
+    assert not page.evaluate('window.__noteItems[0].pinned')
+    library.menu_action(page, note_id, 'archive')
+    expect(record).to_have_count(0)
+    page.locator('#notesArchiveTab').click()
+    library.menu_action(page, note_id, 'unarchive')
+    expect(record).to_have_count(0)
+    page.locator('#notesActiveTab').click()
+    library.menu_action(page, note_id, 'trash')
+    page.locator('#notesTrashTab').click()
+    record.locator('[data-note-action="restore"]').click()
+    page.locator('#notesActiveTab').click()
+    expect(record).to_be_visible()
+    second = open_tool(context, base, errors, 'memo-test-b', 'sticky-notes')
+    card = library.card(second, note_id)
+    expect(card).to_contain_text('迭代计划')
+    card.locator('.notes-card__actions > [data-note-action="open"]').click()
+    expect(record).to_contain_text('桌面已打开')
+    assert page.evaluate('window.__noteItems.length') == 1
+    library.menu_action(page, note_id, 'close')
+    # A stale edit can be saved as a new record without overwriting the other page.
+    for p in (page, second):
+        p.locator('.notes-card__actions > [data-note-action="edit"]').click()
+    page.locator('#notesComposeContent').fill('窗口一的未保存内容')
+    second.locator('#notesComposeContent').fill('窗口二的更新')
+    second.locator('#notesComposeSubmit').click()
+    expect(card).to_contain_text('窗口二的更新')
+    page.locator('#notesComposeSubmit').click()
+    expect(page.locator('#notesComposeNotice')).to_contain_text('其他位置')
+    expect(page.locator('#notesComposeContent')).to_have_value('窗口一的未保存内容')
+    page.locator('#notesSaveCopy').click()
+    expect(feed).to_contain_text('窗口一的未保存内容')
+    expect(feed).to_contain_text('窗口二的更新')
+    record.locator('.notes-card__actions > [data-note-action="edit"]').click()
     page.evaluate("""() => { window.__setItem = Storage.prototype.setItem;
-      Storage.prototype.setItem = function(k,v) { if(k.startsWith('dtkit.memo.edit.')) throw new Error('quota'); return window.__setItem.call(this,k,v); }; }""")
-    page.locator('#editorBody').fill('不能丢失的编辑')
-    page.locator('#editorClose').click()
-    expect(page.locator('#editDialog')).to_be_visible()
-    expect(page.locator('#editorBody')).to_have_value('不能丢失的编辑')
-    expect(page.locator('#editorStatus')).to_contain_text('草稿暂存失败')
+      Storage.prototype.setItem = function(k,v) { if(k.startsWith('dtkit.notes.draft.')) throw new Error('quota'); return window.__setItem.call(this,k,v); }; }""")
+    page.locator('#notesComposeContent').fill('不能丢失的编辑')
+    expect(page.locator('#notesComposeNotice')).to_contain_text('草稿暂存失败')
+    expect(page.locator('#notesComposeContent')).to_have_value('不能丢失的编辑')
     page.evaluate('() => { Storage.prototype.setItem = window.__setItem; }')
-    page.locator('#editorClose').click()
-    # Pending create locks the input so later typing cannot be silently erased.
+    page.locator('#notesComposeCancel').click()
+    page.locator('#notesConfirmAccept').click()
     page.evaluate('window.__memoDelay = true')
-    page.locator('#composeBody').fill('缓慢保存的记录')
-    page.locator('#publishButton').click()
-    expect(page.locator('#composeBody')).to_be_disabled()
+    page.locator('#notesCreate').click()
+    page.locator('#notesComposeContent').fill('缓慢保存的记录')
+    page.locator('#notesComposeSubmit').click()
+    expect(page.locator('#notesComposeContent')).to_be_disabled()
     page.evaluate('window.__memoDelay = false; window.__memoResume()')
-    expect(page.locator('#feed')).to_contain_text('缓慢保存的记录')
-    expect(second.locator('#feed')).to_contain_text('缓慢保存的记录')
-    expect(page.locator('#composeBody')).to_be_enabled()
-    # Filter selection retains keyboard focus when the list is rerendered.
-    page.locator('#filters [data-filter="pinned"]').focus()
-    page.locator('#filters [data-filter="pinned"]').press('Enter')
-    expect(page.locator('#filters [data-filter="pinned"]')).to_be_focused()
-    page.locator('#filters [data-filter="all"]').click()
-    page.locator('#composeBody').fill('尚未发布的草稿')
+    expect(feed).to_contain_text('缓慢保存的记录')
+    expect(second.locator('#notesList')).to_contain_text('缓慢保存的记录')
+    page.locator('#notesPinnedTab').press('Enter')
+    expect(page.locator('#notesPinnedTab')).to_be_focused()
+    page.locator('#notesActiveTab').click()
+    page.locator('#notesCreate').click()
+    page.locator('#notesComposeContent').fill('尚未发布的草稿')
     page.reload(wait_until='networkidle')
-    expect(page.locator('#composeBody')).to_have_value('尚未发布的草稿')
-    for width, height in ((1366, 900), (760, 800), (390, 844)):
-        page.set_viewport_size({'width':width, 'height':height})
-        for theme in ('light', 'dark'):
-            page.evaluate('(theme) => document.documentElement.dataset.theme = theme', theme)
-            page.wait_for_timeout(200)  # Allow the reduced-motion color transition to settle.
-            assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
-            assert page.locator('#workspace').evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
-            assert_text_contrast(page.locator('#viewTitle'))
-            assert_text_contrast(page.locator('#feed .memo-card .memo-content p').first)
-            assert_text_contrast(page.locator('#filters .nav-item.active span'))
-            expect(page.locator('#publishButton')).to_be_enabled()
-            assert_text_contrast(page.locator('#publishButton'))
+    page.locator('#notesCreate').click()
+    page.locator('#notesRecover').click()
+    page.locator('#notesConfirmAccept').click()
+    expect(page.locator('#notesComposeContent')).to_have_value('尚未发布的草稿')
+    page.locator('#notesComposeCancel').click()
+    with page.expect_download() as downloaded:
+        page.locator('#notesExportMarkdown').click()
+    assert '缓慢保存的记录' in Path(downloaded.value.path()).read_text(encoding='utf-8')
+    for theme in ('light','dark'):
+        page.emulate_media(color_scheme=theme)
+        for width in (1366, 760, 390):
+            page.set_viewport_size({'width':width,'height':900})
+            assert page.locator('.notes-shell').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+            assert_text_contrast(page.locator('.notes-markdown p').first)
             page.screenshot(path=str(ARTIFACTS / f'memo-{theme}-{width}.png'))
-        if width < 1150:
-            expect(page.locator('#exportAll')).to_be_visible()
-            date = page.locator('#compactDate')
-            expect(date).to_be_visible()
-            date.fill('2001-01-01')
-            expect(page.locator('#feed')).not_to_contain_text('缓慢保存的记录')
-            page.locator('#clearDate').click()
-            expect(page.locator('#feed')).to_contain_text('缓慢保存的记录')
-            if width == 390:
-                with page.expect_download() as download_info:
-                    page.locator('#exportAll').click()
-                download = download_info.value
-                assert '缓慢保存的记录' in Path(download.path()).read_text(encoding='utf-8')
     page.close()
     second.close()
 

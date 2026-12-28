@@ -16,12 +16,14 @@ mod infrastructure;
 mod path_safety;
 mod system_actions;
 
-use commands::files::{open_audio_folder, open_file, open_file_location, scan_audio_files};
+use commands::files::{
+    open_audio_folder, open_file, open_file_location, read_alarm_audio, scan_audio_files,
+};
 use commands::hash::{calculate_file_hash, calculate_text_hash};
 
 use alarm_scheduler::{
-    ack_missed_alarm_triggers, create_quick_countdown, stop_background_alarm_audio,
-    sync_alarm_tasks, take_missed_alarm_triggers, AlarmScheduler,
+    ack_missed_alarm_triggers, create_quick_countdown, play_background_alarm_audio,
+    stop_background_alarm_audio, sync_alarm_tasks, take_missed_alarm_triggers, AlarmScheduler,
 };
 use desktop::commands::*;
 use desktop::hotzone::{
@@ -54,9 +56,6 @@ use infrastructure::file_batch::{
 };
 use infrastructure::jobs::{cancel_job, get_jobs, JobManager};
 use infrastructure::launch::{create_tool_launcher, LaunchRuntime, LaunchTarget};
-use infrastructure::memos::{
-    create_memo, delete_memo_permanently, list_memos, set_memo_state, update_memo, MemoManager,
-};
 use infrastructure::palette::{open_local_search_result, search_local_files, LocalSearchManager};
 use infrastructure::passwords::{
     audit_password_security, commit_password_import, copy_password, copy_password_field,
@@ -102,10 +101,11 @@ use infrastructure::software_analysis::{
     release_software_analysis, reveal_software_location, SoftwareAnalysisManager,
 };
 use infrastructure::sticky_notes::{
-    close_sticky_note, create_sticky_note, delete_sticky_note, get_sticky_note,
-    import_sticky_notes, list_sticky_notes, open_sticky_note, restore_sticky_note,
-    save_sticky_note, set_sticky_note_collapsed, set_sticky_notes_visible, trash_sticky_note,
-    StickyNoteManager,
+    close_sticky_note, create_sibling_sticky_note, create_sticky_note, delete_sticky_note,
+    get_sticky_note, import_sticky_notes, list_sticky_notes, open_sticky_note, restore_sticky_note,
+    save_sticky_note, set_sticky_note_category, set_sticky_note_collapsed,
+    set_sticky_note_completed, set_sticky_note_organization, set_sticky_notes_visible,
+    trash_sticky_note, update_library_sticky_note, StickyNoteManager,
 };
 use infrastructure::storage::{
     get_storage_layout, get_storage_usage, migrate_storage_root, StorageManager,
@@ -138,6 +138,10 @@ use system_actions::{
 
 static APP_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static DEEP_SLEEP_CLOSING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_app_suspended() -> bool {
+    APP_SUSPENDED.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MainWindowCloseBehavior {
@@ -314,7 +318,10 @@ fn position_desktop_organizer_at_top_right(window: &WebviewWindow) -> Result<(),
 
 fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let alarm_scheduler = app.state::<AlarmScheduler>();
-    let _audio_transition = alarm_scheduler.begin_main_restore();
+    let _audio_transition = app
+        .get_webview_window("main")
+        .is_none()
+        .then(|| alarm_scheduler.begin_main_restore());
     app.state::<QuickHostManager>().restore_retained(app);
     if app.state::<LaunchRuntime>().enter_main() {
         start_main_services(app, false);
@@ -665,7 +672,6 @@ pub fn run() {
         .manage(PasswordVaultManager::default())
         .manage(SnippetManager::default())
         .manage(StickyNoteManager::default())
-        .manage(MemoManager::default())
         .manage(SystemAssistantManager::default())
         .manage(SoftwareAnalysisManager::default())
         .manage(ContextMenuManager::default())
@@ -682,9 +688,14 @@ pub fn run() {
         )
         .setup(move |app| {
             setup_tray(app)?;
-            app.state::<StorageManager>()
+            let layout = app
+                .state::<StorageManager>()
                 .initialize(app.handle())
                 .map_err(std::io::Error::other)?;
+            infrastructure::storage::allow_alarm_audio_scope(
+                app.handle(),
+                &layout.kits.join("Alarm"),
+            );
             app.state::<JobManager>()
                 .initialize_launch_lifecycle(app.handle());
             if let Err(error) = app.state::<ResourceGovernor>().restore(app.handle()) {
@@ -864,18 +875,18 @@ pub fn run() {
             main_sleep_ready,
             sleep_main_window,
             list_sticky_notes,
-            list_memos,
-            create_memo,
-            update_memo,
-            set_memo_state,
-            delete_memo_permanently,
             create_sticky_note,
+            create_sibling_sticky_note,
             import_sticky_notes,
             get_sticky_note,
             save_sticky_note,
+            update_library_sticky_note,
             open_sticky_note,
             close_sticky_note,
             set_sticky_note_collapsed,
+            set_sticky_note_completed,
+            set_sticky_note_organization,
+            set_sticky_note_category,
             set_sticky_notes_visible,
             trash_sticky_note,
             restore_sticky_note,
@@ -897,12 +908,14 @@ pub fn run() {
             open_file_location,
             open_file,
             scan_audio_files,
+            read_alarm_audio,
             open_audio_folder,
             sync_alarm_tasks,
             create_quick_countdown,
             search_local_files,
             open_local_search_result,
             take_missed_alarm_triggers,
+            play_background_alarm_audio,
             stop_background_alarm_audio,
             set_minimize_mode,
             get_storage_layout,

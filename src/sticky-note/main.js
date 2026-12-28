@@ -1,5 +1,6 @@
 import { createNoteAutosave, editableDraft, sameNoteContent } from './autosave.js';
-import { continueNoteList, findNoteMatches, formatNoteSelection, noteStats, renderNoteMarkdown, toggleNoteTask } from './editor-model.js';
+import { MAX_NOTE_LENGTH, continueNoteList, escapeNoteHtml, findNoteMatches, formatNoteSelection, noteStats, renderNoteMarkdown, toggleNoteTask } from './editor-model.js';
+import { loadPrefs, categoryTone, normalizeCategoryName } from '../tools/sticky-notes/core.js';
 
 const api = globalThis.window?.__TAURI__;
 const id = new URLSearchParams(location.search).get('id');
@@ -7,7 +8,8 @@ const recoveryKey = `dtkit_sticky_note_recovery_${id}`;
 const preferenceKey = `dtkit_sticky_note_preferences_${id}`;
 const colors = new Set(['yellow', 'green', 'blue', 'pink', 'purple', 'gray']);
 const elements = Object.fromEntries([
-    'noteTitle', 'noteContent', 'notePin', 'noteClose', 'noteDragHandle', 'noteCollapse', 'noteHeaderTitle', 'noteBody',
+    'noteNewSibling', 'noteComplete', 'noteCompletionError', 'noteTitle', 'noteContent', 'notePin', 'noteClose', 'noteDragHandle', 'noteCollapse', 'noteHeaderTitle', 'noteBody',
+    'noteCategory', 'noteTagsList', 'noteTagInput', 'noteCopyAll',
     'noteSaveStatus', 'noteCharCount', 'noteSaveError', 'noteSaveMessage',
     'noteRetry', 'noteReload', 'noteLoadError', 'noteLoadMessage', 'noteLoadRetry',
     'noteRecovery', 'recoveryMessage', 'recoveryPreview', 'recoveryRestore', 'recoveryDiscard',
@@ -20,6 +22,7 @@ const fontButtons = [...document.querySelectorAll('button[data-font-size]')];
 const formatButtons = [...document.querySelectorAll('[data-format]')];
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const disclosures = new WeakMap();
+const copyTimers = new Set();
 let autosave = null;
 let recovery = null;
 let loading = true;
@@ -37,7 +40,43 @@ let savedSelection = null;
 let editorScroll = 0;
 let previewScroll = 0;
 let previewSource = null;
-let closeUnlisten;
+let closeUnlisten, completionUnlisten;
+let completionBusy = false;
+let categoryBusy = false;
+let siblingBusy = false;
+let currentCategory = '';
+let currentTags = [];
+
+function showCompletion(completed) {
+    const button = elements.noteComplete;
+    document.body.dataset.completed = String(completed);
+    button.setAttribute('aria-pressed', String(completed));
+    button.querySelector('span').textContent = completed ? '已完成' : '完成';
+    button.title = completed ? '重新打开便签' : '完成便签';
+    button.setAttribute('aria-label', button.title);
+    elements.noteCompletionError.hidden = true;
+}
+
+function renderCategoryOptions(selected = currentCategory) {
+    const prefs = loadPrefs();
+    const names = prefs.categories.map(item => item.name);
+    if (selected && !names.includes(selected)) names.push(selected);
+    elements.noteCategory.innerHTML = `<option value="">无分类</option>` + names.map(name => `<option value="${escapeNoteHtml(name)}">${escapeNoteHtml(name)}</option>`).join('');
+    elements.noteCategory.value = selected;
+    elements.noteCategory.dataset.tone = selected ? categoryTone(selected, prefs.categories) : 'none';
+}
+
+function renderTags() {
+    elements.noteTagsList.innerHTML = currentTags.map(tag =>
+        `<span class="note-tag-chip"><span>#${escapeNoteHtml(tag)}</span><button type="button" data-remove-tag="${escapeNoteHtml(tag)}" aria-label="移除标签 ${escapeNoteHtml(tag)}">×</button></span>`).join('');
+    elements.noteTagInput.hidden = currentTags.length >= 8;
+}
+
+function showCategory(category) {
+    currentCategory = normalizeCategoryName(category);
+    renderCategoryOptions(currentCategory);
+    elements.noteCompletionError.hidden = true;
+}
 
 function invoke(command, args) {
     if (!api?.core?.invoke) return Promise.reject(new Error('请在 DtKit 桌面应用中打开便签。'));
@@ -45,8 +84,8 @@ function invoke(command, args) {
 }
 
 function validDraft(value) {
-    return value?.id === id && typeof value.title === 'string' && value.title.length <= 80
-        && typeof value.content === 'string' && value.content.length <= 20000
+    return value?.id === id && typeof value.title === 'string' && value.title.length <= 160
+        && typeof value.content === 'string' && value.content.length <= MAX_NOTE_LENGTH
         && colors.has(value.color) && typeof value.pinned === 'boolean'
         && Number.isSafeInteger(value.revision) && value.revision >= 0;
 }
@@ -77,7 +116,13 @@ function setEditable() {
     elements.noteContent.disabled = disabled;
     elements.noteContent.inert = preview || collapsed;
     elements.notePreview.inert = !preview || disabled || collapsed;
+    elements.noteCategory.disabled = disabled || categoryBusy;
+    elements.noteTagInput.disabled = disabled;
+    elements.noteTagsList.querySelectorAll('button').forEach(btn => { btn.disabled = disabled; });
+    elements.noteNewSibling.disabled = disabled || siblingBusy;
+    elements.noteCopyAll.disabled = disabled;
     elements.notePin.disabled = disabled;
+    elements.noteComplete.disabled = disabled || completionBusy;
     elements.noteCollapse.disabled = disabled || collapsing;
     elements.noteClose.disabled = closing || collapsing;
     elements.noteEditMode.disabled = disabled;
@@ -216,8 +261,6 @@ function refreshFind(navigate = false, direction = 1) {
     if (navigate || (document.activeElement === elements.noteFindInput && findIndex >= 0)) {
         const match = findMatches[findIndex];
         if (!match) return;
-        // Focus without a scroll jump, reveal the selection, then return focus to
-        // the search field so Enter continues through the same result set.
         elements.noteContent.focus({ preventScroll: true });
         elements.noteContent.setSelectionRange(match.start, match.end);
         const measure = document.createElement('div');
@@ -243,9 +286,17 @@ async function loadNote() {
         const note = await invoke('get_sticky_note', { id });
         if (!validDraft(note) || note.trashedAt) throw new Error('便签已移入回收站或内容无法读取。');
         if (closing) return;
+        showCompletion(note.completed === true);
+        showCategory(note.category || '');
+        currentTags = Array.isArray(note.tags) ? note.tags.filter(tag => typeof tag === 'string') : [];
+        renderTags();
         elements.noteTitle.value = note.title; elements.noteContent.value = note.content;
         previewSource = null; closeFailure = false;
-        autosave = createNoteAutosave({ initialNote: note, save: draft => invoke('save_sticky_note', { draft }), onState: renderState, remember: rememberDraft, forget: forgetDraft });
+        autosave = createNoteAutosave({
+            initialNote: { ...note, tags: currentTags },
+            save: draft => invoke('save_sticky_note', { draft }),
+            onState: renderState, remember: rememberDraft, forget: forgetDraft
+        });
         showRecovery(note);
         loading = false;
         if (preview) renderPreview();
@@ -276,8 +327,6 @@ function applyTextEdit(change) {
     const field = elements.noteContent;
     field.focus({ preventScroll: true });
     field.setSelectionRange(change.from, change.to);
-    // insertText participates in the native textarea undo history. Browsers that
-    // do not support it still receive the exact edit through setRangeText.
     if (!document.execCommand('insertText', false, change.replacement)) {
         field.setRangeText(change.replacement, change.from, change.to, 'end');
         contentChanged();
@@ -287,6 +336,34 @@ function applyTextEdit(change) {
 
 function format(action) {
     applyTextEdit(formatNoteSelection(elements.noteContent.value, elements.noteContent.selectionStart, elements.noteContent.selectionEnd, action));
+}
+
+function commitTagInput() {
+    const raw = elements.noteTagInput.value.replace(/^#+/, '').replace(/\0/g, '').trim().slice(0, 32);
+    elements.noteTagInput.value = '';
+    if (!raw || currentTags.length >= 8 || currentTags.includes(raw)) return;
+    currentTags = [...currentTags, raw];
+    renderTags();
+    edit({ tags: currentTags });
+}
+
+async function createSiblingNote() {
+    if (siblingBusy || elements.noteNewSibling.disabled) return;
+    siblingBusy = true;
+    setEditable();
+    try {
+        const prefs = loadPrefs();
+        await invoke('create_sibling_sticky_note', {
+            seed: { color: prefs.defaultColor, category: prefs.defaultCategory, pinned: true }
+        });
+        elements.noteCompletionError.hidden = true;
+    } catch (error) {
+        elements.noteCompletionError.textContent = String(error);
+        elements.noteCompletionError.hidden = false;
+    } finally {
+        siblingBusy = false;
+        setEditable();
+    }
 }
 
 async function toggleCollapse() {
@@ -317,14 +394,12 @@ async function requestClose() {
     if (collapsing) { closeQueued = true; return; }
     closing = true; closeFailure = false; setEditable();
     try {
-        // A failed load or unresolved recovery must never send an empty save.
         if (autosave) await autosave.flush();
         await invoke('close_sticky_note', { id });
         autosave?.dispose();
     } catch (error) {
         closing = false;
         closeFailure = Boolean(autosave && autosave.getState().status !== 'error');
-        // Reveal the error when a collapsed note cannot close.
         if (collapsed) await toggleCollapse();
         showSaveError(error, closeFailure); setEditable();
     }
@@ -349,6 +424,76 @@ elements.noteContent.addEventListener('keydown', event => {
         if (next) { event.preventDefault(); applyTextEdit(next); }
     }
 });
+elements.noteCategory.addEventListener('change', async () => {
+    if (categoryBusy || elements.noteCategory.disabled) return;
+    const previous = currentCategory;
+    const next = elements.noteCategory.value;
+    categoryBusy = true;
+    showCategory(next);
+    setEditable();
+    try {
+        await invoke('set_sticky_note_category', { id, category: next });
+        autosave?.syncExternal?.({ category: next });
+    } catch (error) {
+        showCategory(previous);
+        elements.noteCompletionError.textContent = '未能更新分类，请重试。' + String(error);
+        elements.noteCompletionError.hidden = false;
+    } finally {
+        categoryBusy = false;
+        setEditable();
+    }
+});
+elements.noteTagInput.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (['Enter', ' ', ',', '，'].includes(event.key)) {
+        event.preventDefault();
+        commitTagInput();
+    }
+});
+elements.noteTagInput.addEventListener('blur', commitTagInput);
+elements.noteTagsList.addEventListener('click', event => {
+    const btn = event.target.closest('[data-remove-tag]');
+    if (!btn || btn.disabled) return;
+    const tag = btn.dataset.removeTag;
+    currentTags = currentTags.filter(item => item !== tag);
+    renderTags();
+    edit({ tags: currentTags });
+});
+elements.noteNewSibling.addEventListener('click', createSiblingNote);
+elements.noteCopyAll.addEventListener('click', async () => {
+    const title = elements.noteTitle.value.trim();
+    const content = elements.noteContent.value;
+    const tagLine = currentTags.map(tag => '#' + tag).join(' ');
+    const text = `${title ? '# ' + title + '\n\n' : ''}${content}${tagLine ? '\n\n' + tagLine : ''}`;
+    try {
+        await navigator.clipboard.writeText(text);
+        const prev = elements.noteSaveStatus.textContent;
+        elements.noteSaveStatus.textContent = '已复制全文';
+        const timer = setTimeout(() => {
+            copyTimers.delete(timer);
+            if (autosave) renderState(autosave.getState());
+            else elements.noteSaveStatus.textContent = prev;
+        }, 1600);
+        copyTimers.add(timer);
+    } catch { /* clipboard denied */ }
+});
+elements.noteComplete.addEventListener('click', async () => {
+    if (completionBusy || elements.noteComplete.disabled) return;
+    const completed = document.body.dataset.completed !== 'true';
+    completionBusy = true;
+    setEditable();
+    try {
+        await invoke('set_sticky_note_completed', { id, completed });
+        showCompletion(completed);
+    } catch (error) {
+        if (collapsed) await toggleCollapse();
+        elements.noteCompletionError.textContent = '未能更新完成状态，请重试。' + String(error);
+        elements.noteCompletionError.hidden = false;
+    } finally {
+        completionBusy = false;
+        setEditable();
+    }
+});
 elements.notePin.addEventListener('click', () => { if (!autosave) return; edit({ pinned: !autosave.getState().draft.pinned }); autosave.flush().catch(() => {}); });
 colorButtons.forEach(button => button.addEventListener('click', () => edit({ color: button.dataset.noteColor })));
 fontButtons.forEach(button => button.addEventListener('click', () => {
@@ -365,16 +510,27 @@ elements.noteInsertDate.addEventListener('click', () => {
     const now = new Date();
     const replacement = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const from = elements.noteContent.selectionStart; const to = elements.noteContent.selectionEnd;
-    if (elements.noteContent.value.length - (to - from) + replacement.length <= 20000) applyTextEdit({ from, to, replacement, selectionStart: from + replacement.length, selectionEnd: from + replacement.length });
+    if (elements.noteContent.value.length - (to - from) + replacement.length <= MAX_NOTE_LENGTH) applyTextEdit({ from, to, replacement, selectionStart: from + replacement.length, selectionEnd: from + replacement.length });
 });
 elements.notePreview.addEventListener('change', event => {
     const input = event.target.closest('[data-task-line]');
     if (!input || loading || closing || recovery) return;
     const source = toggleNoteTask(elements.noteContent.value, Number(input.dataset.taskLine), input.checked);
     elements.noteContent.value = source;
-    // Keep the task DOM and focus in place; only its completion state changes.
     previewSource = source; input.closest('.note-task').classList.toggle('is-complete', input.checked);
     edit({ content: source });
+});
+elements.notePreview.addEventListener('click', async event => {
+    const button = event.target.closest('[data-copy-code]');
+    if (!button) return;
+    const code = button.closest('.note-code-block')?.querySelector('pre code')?.textContent;
+    if (code == null) return;
+    try {
+        await navigator.clipboard.writeText(code);
+        button.textContent = '已复制';
+        const timer = setTimeout(() => { copyTimers.delete(timer); if (button.isConnected) button.textContent = '复制'; }, 1600);
+        copyTimers.add(timer);
+    } catch { /* clipboard denied */ }
 });
 elements.noteFindToggle.addEventListener('click', () => showFind(elements.noteFindToggle.getAttribute('aria-expanded') !== 'true'));
 elements.noteFindInput.addEventListener('input', () => { findIndex = -1; refreshFind(); });
@@ -391,8 +547,8 @@ elements.recoveryRestore.addEventListener('click', () => {
     if (!recovery || !autosave) return;
     const recovered = editableDraft(recovery); recovery = null; elements.noteRecovery.hidden = true;
     elements.noteTitle.value = recovered.title; elements.noteContent.value = recovered.content;
+    if (Array.isArray(recovered.tags)) { currentTags = [...recovered.tags]; renderTags(); }
     setEditable();
-    // Recovery adopts the loaded revision; its stale revision is not applied.
     edit(recovered); if (preview) renderPreview(); autosave.flush().catch(() => {});
     (preview ? elements.notePreview : elements.noteContent).focus();
 });
@@ -404,6 +560,7 @@ document.addEventListener('keydown', event => {
     const command = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     if (command && key === 's') { event.preventDefault(); retrySave(); }
+    else if (command && key === 'n' && autosave && !loading && !closing && !recovery) { event.preventDefault(); void createSiblingNote(); }
     else if (command && key === 'f' && autosave && !loading && !closing && !recovery && !collapsed) { event.preventDefault(); showFind(true); }
     else if (command && event.shiftKey && key === 'p' && autosave && !loading && !closing && !recovery && !collapsed) { event.preventDefault(); setView(!preview); }
     else if (command && !event.shiftKey && ['b', 'i'].includes(key) && document.activeElement === elements.noteContent && !preview) { event.preventDefault(); format(key === 'b' ? 'bold' : 'italic'); }
@@ -415,7 +572,13 @@ document.addEventListener('keydown', event => {
 });
 window.addEventListener('blur', () => { if (!loading && !closing && !recovery) autosave?.flush().catch(() => {}); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && !loading && !closing && !recovery) autosave?.flush().catch(() => {}); });
-window.addEventListener('pagehide', () => { if (autosave?.getState().dirty) rememberDraft(autosave.getState().draft); autosave?.dispose(); closeUnlisten?.(); disclosures.get(elements.noteFind)?.animation?.cancel(); disclosures.get(elements.noteAppearancePanel)?.animation?.cancel(); });
+window.addEventListener('pagehide', () => {
+    if (autosave?.getState().dirty) rememberDraft(autosave.getState().draft);
+    autosave?.dispose(); closeUnlisten?.(); completionUnlisten?.();
+    copyTimers.forEach(clearTimeout); copyTimers.clear();
+    disclosures.get(elements.noteFind)?.animation?.cancel();
+    disclosures.get(elements.noteAppearancePanel)?.animation?.cancel();
+});
 
 try {
     const preferences = JSON.parse(localStorage.getItem(preferenceKey) || 'null');
@@ -426,9 +589,16 @@ try {
 } catch { /* Ignore optional preferences that were cleared or are unavailable. */ }
 try {
     if (api?.event?.listen) closeUnlisten = await api.event.listen('sticky-note-close-request', requestClose);
+    if (api?.event?.listen) completionUnlisten = await api.event.listen('sticky-notes-changed', event => {
+        if (event.payload?.id !== id) return;
+        if (typeof event.payload.completed === 'boolean') showCompletion(event.payload.completed);
+        if (typeof event.payload.category === 'string') {
+            showCategory(event.payload.category);
+            autosave?.syncExternal?.({ category: event.payload.category });
+        }
+    });
     await loadNote();
 } catch (error) {
-    // Without the close interception handshake, leave the editor disabled.
     loading = false; elements.noteLoadError.hidden = false;
     elements.noteLoadMessage.textContent = `便签初始化失败：${String(error)}`;
     elements.noteSaveStatus.textContent = '未加载'; elements.noteSaveStatus.dataset.state = 'error'; setEditable();

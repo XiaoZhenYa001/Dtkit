@@ -146,8 +146,18 @@ def test_workflows(browser, base, errors):
     create(frame, '锁屏提醒', action='lock')
     create(frame, '关机提醒', action='shutdown')
 
-    # Only the mocked native trigger executes here; no operating system action is run.
-    frame.locator('#alarmActionType').select_option('sound')
+    # Custom dropdown menu for 提醒方式 opens with styled options and keyboard navigation.
+    frame.locator('#alarmActionTrigger').click()
+    expect(frame.locator('#alarmActionMenu')).to_be_visible()
+    expect(frame.locator('#alarmActionMenu .alarm-select-option')).to_have_count(5)
+    page.keyboard.press('Escape')
+    expect(frame.locator('#alarmActionMenu')).to_be_hidden()
+    expect(frame.locator('#alarmActionTrigger')).to_be_focused()
+    frame.locator('#alarmActionTrigger').click()
+    frame.locator('#alarmActionMenu [data-value="sound"]').click()
+    expect(frame.locator('#alarmActionMenu')).to_be_hidden()
+    expect(frame.locator('#alarmActionType')).to_have_value('sound')
+    expect(frame.locator('#alarmActionTrigger .alarm-select-trigger__title')).to_have_text('播放提示音')
     expect(frame.locator('#addTaskBtn')).to_be_disabled()
     expect(frame.locator('.alarm-no-audio')).to_contain_text('未找到音频文件')
     page.evaluate("""window.__alarmFiles = [
@@ -156,12 +166,21 @@ def test_workflows(browser, base, errors):
     ]""")
     frame.get_by_role('button', name='刷新提示音列表').click()
     expect(frame.locator('.alarm-audio-item')).to_have_count(2)
+    # Preview toggle activates playing state and clicking again stops preview.
+    preview_btn = frame.locator('.alarm-audio-item').first.locator('.alarm-audio-preview-btn')
+    preview_btn.click()
+    expect(frame.locator('.alarm-audio-item').first).to_have_class(re.compile('is-previewing'))
+    expect(preview_btn).to_have_attribute('aria-pressed', 'true')
+    preview_btn.click()
+    expect(frame.locator('.alarm-audio-item').first).not_to_have_class(re.compile('is-previewing'))
+    expect(preview_btn).to_have_attribute('aria-pressed', 'false')
     frame.locator('.alarm-audio-item').first.focus()
     page.keyboard.press('ArrowDown')
     expect(frame.locator('.alarm-audio-item').last).to_have_attribute('aria-checked', 'true')
     frame.locator('#alarmTaskName').fill('轻柔提醒')
     frame.locator('#addTaskBtn').click()
     expect(card(frame, '轻柔提醒')).to_be_visible()
+    expect(card(frame, '轻柔提醒').locator('.alarm-task-meta-item--action')).to_contain_text('提示音 · 清晨')
     task = stored(page)['tasks'][0]
     assert task['config']['audioPath'] == 'tone-2.wav'
     frame.locator('#alarmTaskName').focus()
@@ -214,6 +233,8 @@ def test_workflows(browser, base, errors):
     expect(card(frame, '保存中的提醒')).to_be_visible()
     expect(frame.locator('#alarmTaskName')).to_have_value('不要清空的新草稿')
 
+    # Use a short viewport so the compact form actually needs scrolling.
+    page.set_viewport_size({'width': 1000, 'height': 560})
     # Persist the draft, active filter, selected type, repeat days and editing mode.
     card(frame, '专注与休息').locator('.alarm-task-btn--edit').click()
     frame.locator('#alarmTaskName').fill('未保存的编辑')
@@ -284,6 +305,21 @@ def assert_sliding_indicator(frame, group_selector, button_selector):
     assert min(result['start'], result['end']) + .25 < result['middle'] < max(result['start'], result['end']) - .25, result
     assert abs(result['end'] - result['goal']) <= 1.5, result
     assert result['focused'], result
+
+
+def test_instant(browser, base, errors):
+    page, frame = open_alarm(browser, base, errors)
+    frame.locator('#alarmTaskName').fill('保留草稿')
+    frame.locator('#alarmActionType').select_option('lock')
+    for minutes in (5, 15, 25):
+        frame.locator(f'[data-instant-minutes="{minutes}"]').click()
+        expect(card(frame, f'{minutes} 分钟倒计时')).to_be_visible()
+        task = stored(page)['tasks'][0]
+        assert task['action'] == 'notify' and task['config']['totalSeconds'] == minutes * 60
+        expect(frame.locator('#alarmTaskName')).to_have_value('保留草稿')
+        expect(frame.locator('#alarmActionType')).to_have_value('lock')
+    expect(frame.locator('#activeTaskCount')).to_have_text('3')
+    page.close()
 
 
 def test_motion(browser, base, errors):
@@ -388,13 +424,28 @@ def test_motion(browser, base, errors):
 
 def capture_preview(browser, base, errors):
     page, frame = open_alarm(browser, base, errors, height=1120)
+    page.evaluate("""window.__alarmFiles = [
+        {name:'dtkit-林间微风.wav',path:'dtkit-林间微风.wav',size:282284},
+        {name:'dtkit-星河八音盒.wav',path:'dtkit-星河八音盒.wav',size:317564},
+        {name:'dtkit-晴空钢琴.wav',path:'dtkit-晴空钢琴.wav',size:299924},
+        {name:'dtkit-云端竖琴.wav',path:'dtkit-云端竖琴.wav',size:282284},
+        {name:'dtkit-活力晨醒.wav',path:'dtkit-活力晨醒.wav',size:264644},
+        {name:'dtkit-晨光.wav',path:'dtkit-晨光.wav',size:114704},
+        {name:'dtkit-水滴.wav',path:'dtkit-水滴.wav',size:114704},
+        {name:'dtkit-轻钟.wav',path:'dtkit-轻钟.wav',size:114704}
+    ]""")
     frame.locator('[data-duration="1500"]').click()
     create(frame, '留一段时间，专注当下')
     create(frame, '起身走走，喝一杯水', 'interval')
     card(frame, '起身走走，喝一杯水').locator('.alarm-task-btn--pause').click()
     frame.locator('[data-alarm-type="fixed"]').click()
     frame.locator('#alarmTimeInput').fill('18:00')
-    create(frame, '收个尾，准时下班', 'fixed')
+    frame.locator('#alarmTaskName').fill('收个尾，准时下班')
+    frame.locator('#alarmActionTrigger').click()
+    frame.locator('#alarmActionMenu [data-value="sound"]').click()
+    expect(frame.locator('.alarm-audio-item')).to_have_count(8)
+    frame.locator('#addTaskBtn').click()
+    expect(card(frame, '收个尾，准时下班')).to_be_visible()
     frame.locator('#alarmTaskName').fill('下一件重要的事')
     frame.locator('[data-duration="1500"]').click()
     frame.locator('.alarm-clock-view').evaluate('node => { node.scrollTop = 0; }')
@@ -404,6 +455,29 @@ def capture_preview(browser, base, errors):
     expect(frame.locator('.alarm-title')).to_be_visible()
     assert frame.locator('.alarm-title').evaluate('node => parseFloat(getComputedStyle(node).fontSize)') >= 28
     page.screenshot(path=str(OUT / 'dtkit-alarm-desktop.png'), full_page=True, animations='disabled')
+
+    # Capture custom 提醒方式 popover menu open in Light mode
+    frame.locator('#alarmActionTrigger').click()
+    expect(frame.locator('#alarmActionMenu')).to_be_visible()
+    page.screenshot(path=str(OUT / 'dtkit-alarm-menu-open.png'), full_page=True, animations='disabled')
+
+    # Capture 播放提示音 ringtone picker with active preview
+    frame.locator('#alarmActionMenu [data-value="sound"]').click()
+    expect(frame.locator('.alarm-audio-item')).to_have_count(8)
+    frame.locator('.alarm-audio-item').nth(1).click()
+    frame.locator('.alarm-audio-item').nth(1).locator('.alarm-audio-preview-btn').click()
+    expect(frame.locator('.alarm-audio-item').nth(1)).to_have_class(re.compile('is-previewing'))
+    page.screenshot(path=str(OUT / 'dtkit-alarm-sound-picker.png'), full_page=True, animations='disabled')
+
+    # Capture Dark mode desktop with custom menu open
+    page.emulate_media(color_scheme='dark', reduced_motion='reduce')
+    frame.locator('#alarmActionTrigger').click()
+    expect(frame.locator('#alarmActionMenu')).to_be_visible()
+    page.screenshot(path=str(OUT / 'dtkit-alarm-dark-menu.png'), full_page=True, animations='disabled')
+    page.keyboard.press('Escape')
+
+    # Capture mobile light & dark
+    page.emulate_media(color_scheme='light', reduced_motion='reduce')
     page.set_viewport_size({'width':390, 'height':844})
     frame.locator('.alarm-clock-view').evaluate('node => { node.scrollTop = 0; }')
     page.screenshot(path=str(OUT / 'dtkit-alarm-mobile.png'), full_page=True, animations='disabled')
@@ -416,6 +490,24 @@ def test_embedded_shared_data(browser, base, errors):
     page, frame = open_alarm(browser, base, errors, embedded=True)
     create(frame, '主窗口里的提醒')
     original = stored(page)['tasks'][0]
+    # Triggering a sound reminder in the real main window (which lacks toolPageRuntime)
+    # must play audio and display the stop dialog without Illegal invocation errors.
+    page.evaluate("""window.__alarmFiles = [
+        {name:'dtkit-林间微风.wav',path:'dtkit-林间微风.wav',size:282284}
+    ]""")
+    frame.locator('#alarmActionTrigger').click()
+    frame.locator('#alarmActionMenu [data-value="sound"]').click()
+    expect(frame.locator('.alarm-audio-item')).to_have_count(1)
+    frame.locator('#alarmTaskName').fill('主窗口有声提醒')
+    frame.locator('#addTaskBtn').click()
+    expect(card(frame, '主窗口有声提醒')).to_be_visible()
+    sound_task = stored(page)['tasks'][0]
+    assert sound_task['action'] == 'sound' and sound_task['config']['audioPath'] == 'dtkit-林间微风.wav'
+    page.evaluate('task => window.__alarmEmit(task)', sound_task)
+    expect(page.locator('.dtkit-toast--alarm')).to_be_visible()
+    expect(page.locator('.dtkit-toast--alarm')).to_contain_text('主窗口有声提醒')
+    page.locator('.alarm-dismiss-btn').click()
+    expect(page.locator('.dtkit-toast--alarm')).to_have_count(0)
     # Another same-origin page can write without replacing the local pending draft.
     frame.locator('#alarmTaskName').fill('切换后保留的草稿')
     second = page.context.new_page()
@@ -437,6 +529,7 @@ if __name__ == '__main__':
         browser = playwright.chromium.launch(headless=True)
         try:
             test_workflows(browser, base, errors)
+            test_instant(browser, base, errors)
             test_motion(browser, base, errors)
             test_embedded_shared_data(browser, base, errors)
             capture_preview(browser, base, errors)

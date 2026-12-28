@@ -6,6 +6,141 @@ const FIELD_IDS = ['alarmTaskName', 'alarmTaskType', 'alarmTimeInput', 'countdow
     'countdownMinutes', 'countdownSeconds', 'intervalValue', 'intervalUnit',
     'alarmActionType', 'repeatEnabled'];
 
+function createCustomSelect(wrap, { signal, onOpen }) {
+    const select = wrap.querySelector('select');
+    const trigger = wrap.querySelector('.alarm-select-trigger');
+    const menu = wrap.querySelector('.alarm-select-menu');
+    const options = [...menu.querySelectorAll('.alarm-select-option')];
+    const badge = trigger.querySelector('.alarm-select-badge');
+    const badgeIcon = badge?.querySelector('i');
+    const triggerTitle = trigger.querySelector('.alarm-select-trigger__title');
+    const triggerDesc = trigger.querySelector('.alarm-select-trigger__desc');
+    let openState = false;
+
+    const getSelectedOption = () => options.find(opt => opt.dataset.value === select.value) || options[0];
+
+    const sync = () => {
+        const active = getSelectedOption();
+        options.forEach(opt => {
+            const selected = opt === active;
+            opt.classList.toggle('is-selected', selected);
+            opt.setAttribute('aria-selected', String(selected));
+        });
+        if (!active) return;
+        const title = active.querySelector('.alarm-select-option__title')?.textContent || '';
+        const desc = active.querySelector('.alarm-select-option__desc')?.textContent || '';
+        if (triggerTitle) triggerTitle.textContent = title;
+        if (triggerDesc) triggerDesc.textContent = desc;
+        if (badge && active.dataset.tone) badge.dataset.actionTone = active.dataset.tone;
+        if (badgeIcon && active.dataset.icon) badgeIcon.className = active.dataset.icon;
+    };
+
+    const close = ({ restoreFocus = false } = {}) => {
+        if (!openState) return;
+        openState = false;
+        wrap.classList.remove('is-open');
+        delete wrap.dataset.placement;
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) trigger.focus({ preventScroll: true });
+    };
+
+    const open = ({ focusTarget = 'selected' } = {}) => {
+        if (openState) return;
+        onOpen?.(api);
+        openState = true;
+        menu.hidden = false;
+        const triggerRect = trigger.getBoundingClientRect();
+        const estimatedHeight = Math.min(340, menu.scrollHeight || 280) + 14;
+        const spaceBelow = window.innerHeight - triggerRect.bottom;
+        const spaceAbove = triggerRect.top;
+        if (spaceBelow < estimatedHeight && spaceAbove > spaceBelow) {
+            wrap.dataset.placement = 'top';
+        } else {
+            delete wrap.dataset.placement;
+        }
+        wrap.classList.add('is-open');
+        trigger.setAttribute('aria-expanded', 'true');
+        const target = focusTarget === 'first' ? options[0]
+            : focusTarget === 'last' ? options.at(-1)
+            : getSelectedOption();
+        target?.focus({ preventScroll: true });
+    };
+
+    const choose = option => {
+        const nextValue = option?.dataset.value;
+        if (typeof nextValue !== 'string') return;
+        const changed = select.value !== nextValue;
+        select.value = nextValue;
+        sync();
+        close({ restoreFocus: true });
+        if (changed) {
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    };
+
+    const listenerOptions = { signal };
+    trigger.addEventListener('click', () => {
+        if (openState) close();
+        else open();
+    }, listenerOptions);
+
+    trigger.addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            open({ focusTarget: 'selected' });
+        } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            open({ focusTarget: 'last' });
+        } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            if (openState) close();
+            else open({ focusTarget: 'selected' });
+        } else if (event.key === 'Escape' && openState) {
+            event.preventDefault();
+            close({ restoreFocus: true });
+        }
+    }, listenerOptions);
+
+    options.forEach((option, index) => {
+        option.addEventListener('click', () => choose(option), listenerOptions);
+        option.addEventListener('keydown', event => {
+            if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                options[(index + 1) % options.length]?.focus({ preventScroll: true });
+            } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                options[(index - 1 + options.length) % options.length]?.focus({ preventScroll: true });
+            } else if (event.key === 'Home') {
+                event.preventDefault();
+                options[0]?.focus({ preventScroll: true });
+            } else if (event.key === 'End') {
+                event.preventDefault();
+                options.at(-1)?.focus({ preventScroll: true });
+            } else if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                choose(option);
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                close({ restoreFocus: true });
+            } else if (event.key === 'Tab') {
+                close();
+            }
+        }, listenerOptions);
+    });
+
+    select.addEventListener('change', sync, listenerOptions);
+    document.addEventListener('pointerdown', event => {
+        if (openState && !wrap.contains(event.target)) close();
+    }, listenerOptions);
+    window.addEventListener('blur', () => close(), listenerOptions);
+    window.addEventListener('resize', () => close(), listenerOptions);
+
+    const api = { id: select.id, trigger, sync, close };
+    sync();
+    return api;
+}
+
 // Form state belongs to this mounted view. Scheduling and persistence stay outside it.
 export class AlarmFormController {
     constructor(root, handlers) {
@@ -18,6 +153,12 @@ export class AlarmFormController {
         this.actionGeneration = 0;
         this.revision = 0;
         this.nodes = Object.fromEntries(FIELD_IDS.map(id => [id, root.querySelector('#' + id)]));
+        this.customSelects = [...root.querySelectorAll('[data-custom-select]')].map(wrap =>
+            createCustomSelect(wrap, {
+                signal: this.signal,
+                onOpen: active => this.closeCustomSelects(active)
+            })
+        );
         mountSegmentedControl(root.querySelector('.alarm-type-switch'), { signal: this.signal });
         this.bind();
         this.updateSchedule();
@@ -28,22 +169,44 @@ export class AlarmFormController {
     value(id) { return this.nodes[id]?.value || ''; }
     show(id, visible) { this.node(id)?.classList.toggle('is-initially-hidden', !visible); }
 
+    syncCustomSelects() {
+        this.customSelects.forEach(item => item.sync());
+    }
+
+    closeCustomSelects(except = null) {
+        this.customSelects.forEach(item => {
+            if (item !== except) item.close();
+        });
+    }
+
     bind() {
         const options = { signal: this.signal };
         this.node('alarmTaskForm').addEventListener('submit', event => {
             event.preventDefault();
+            this.closeCustomSelects();
             void this.submit();
         }, options);
         this.nodes.alarmTaskType.addEventListener('change', () => this.updateSchedule(), options);
-        this.nodes.alarmActionType.addEventListener('change', () => { void this.updateAction(); }, options);
+        this.nodes.alarmActionType.addEventListener('change', () => {
+            this.syncCustomSelects();
+            void this.updateAction();
+        }, options);
+        this.nodes.intervalUnit.addEventListener('change', () => {
+            this.revision++;
+            this.syncCustomSelects();
+        }, options);
         this.nodes.repeatEnabled.addEventListener('change', () => this.updateRepeat(), options);
         this.node('cancelAlarmEditBtn').addEventListener('click', () => this.reset(), options);
         this.root.querySelectorAll('[data-alarm-type]').forEach(button => {
             button.addEventListener('click', () => {
+                this.closeCustomSelects();
                 this.nodes.alarmTaskType.value = button.dataset.alarmType;
                 this.updateSchedule();
             }, options);
         });
+        for (const id of ['countdownHours', 'countdownMinutes', 'countdownSeconds']) {
+            this.nodes[id].addEventListener('focus', event => event.target.select(), options);
+        }
         this.root.querySelectorAll('[data-duration]').forEach(button => {
             button.addEventListener('click', () => {
                 this.setDuration(Number(button.dataset.duration));
@@ -81,6 +244,7 @@ export class AlarmFormController {
 
     updateSchedule() {
         this.revision++;
+        this.closeCustomSelects();
         const type = this.value('alarmTaskType');
         const changed = this.previousType && this.previousType !== type;
         const update = () => {
@@ -112,14 +276,26 @@ export class AlarmFormController {
     updateButton() {
         const button = this.node('addTaskBtn');
         button.disabled = this.saving || !this.actionReady;
-        button.textContent = this.saving ? '正在保存…' : this.editingId ? '保存更改' : '创建提醒';
+        const iconClass = this.saving ? 'ri-loader-4-line' : this.editingId ? 'ri-check-line' : 'ri-add-line';
+        const label = this.saving ? '正在保存…' : this.editingId ? '保存更改' : '创建提醒';
+        const icon = button.querySelector('i');
+        const text = button.querySelector('span');
+        if (icon && text) {
+            icon.className = iconClass;
+            text.textContent = label;
+        } else {
+            button.textContent = label;
+        }
+        button.dataset.saving = String(this.saving);
         button.title = this.actionReady ? '' : '请先添加可用提示音';
     }
 
     async updateAction({ audioPath = '', programPath = '' } = {}) {
         this.revision++;
+        this.closeCustomSelects();
         const generation = ++this.actionGeneration;
         const action = this.value('alarmActionType');
+        this.syncCustomSelects();
         this.handlers.onStopPreview();
         this.setStatus('');
         this.actionReady = false;
@@ -134,6 +310,7 @@ export class AlarmFormController {
             transitionLayout(this.node('alarmTaskForm'), () => {
                 this.actionReady = renderAlarmActionConfig(area, action, files, {
                     signal: this.signal,
+                    getPreviewPath: this.handlers.getPreviewPath,
                     onPreview: this.handlers.onPreview,
                     onOpenFolder: this.handlers.onOpenFolder,
                     onReload: () => this.updateAction({
@@ -221,12 +398,13 @@ export class AlarmFormController {
         this.revision++;
         this.editingId = id || null;
         this.node('alarmFormTitle').textContent = id ? '编辑提醒' : '新建提醒';
-        this.node('alarmFormSubtitle').textContent = id ? '保存后，将按新的时间重新计时。' : '为下一件事，设一个时间。';
+        this.node('alarmFormSubtitle').textContent = id ? '保存后将重新计时' : '';
         this.show('cancelAlarmEditBtn', Boolean(id));
         this.updateButton();
     }
 
     async edit(task) {
+        this.closeCustomSelects();
         this.node('alarmTaskForm').reset();
         this.setEditing(task.id);
         this.nodes.alarmTaskName.value = task.name;
@@ -240,6 +418,7 @@ export class AlarmFormController {
         this.nodes.repeatEnabled.checked = config.repeatEnabled !== false;
         const days = new Set(config.repeatDays || [1, 2, 3, 4, 5]);
         this.root.querySelectorAll('[name="repeatDay"]').forEach(node => { node.checked = days.has(Number(node.value)); });
+        this.syncCustomSelects();
         this.updateSchedule();
         this.node('alarmFormTitle').scrollIntoView({ block: 'nearest', behavior: 'instant' });
         this.nodes.alarmTaskName.focus({ preventScroll: true });
@@ -247,8 +426,10 @@ export class AlarmFormController {
     }
 
     reset() {
+        this.closeCustomSelects();
         this.node('alarmTaskForm').reset();
         this.nodes.alarmTaskName.removeAttribute('aria-invalid');
+        this.syncCustomSelects();
         this.setEditing(null);
         this.updateSchedule();
         void this.updateAction();
@@ -270,6 +451,7 @@ export class AlarmFormController {
 
     async restore(snapshot) {
         if (!snapshot?.fields) return;
+        this.closeCustomSelects();
         for (const [id, node] of Object.entries(this.nodes)) {
             const saved = snapshot.fields[id];
             if (typeof saved?.value !== 'string') continue;
@@ -282,12 +464,18 @@ export class AlarmFormController {
         }
         const days = new Set((snapshot.repeatDays || []).map(String));
         this.root.querySelectorAll('[name="repeatDay"]').forEach(node => { node.checked = days.has(node.value); });
+        this.syncCustomSelects();
         this.setEditing(snapshot.editingId);
         this.updateSchedule();
         await this.updateAction(snapshot);
-        if (!this.signal.aborted && !document.documentElement.classList.contains('app-is-suspended')
-            && FIELD_IDS.includes(snapshot.focusedField)) {
-            this.nodes[snapshot.focusedField]?.focus({ preventScroll: true });
+        if (!this.signal.aborted && !document.documentElement.classList.contains('app-is-suspended')) {
+            const custom = this.customSelects.find(item =>
+                item.id === snapshot.focusedField || item.trigger.id === snapshot.focusedField
+            );
+            if (custom) custom.trigger.focus({ preventScroll: true });
+            else if (FIELD_IDS.includes(snapshot.focusedField)) {
+                this.nodes[snapshot.focusedField]?.focus({ preventScroll: true });
+            }
         }
     }
 }

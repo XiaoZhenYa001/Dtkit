@@ -1,11 +1,14 @@
-use crate::alarm_scheduler::AlarmScheduler;
+use crate::alarm_scheduler::{validate_managed_audio_path, AlarmScheduler};
 use crate::infrastructure::alarm_tones;
-use crate::infrastructure::storage::StorageManager;
+use crate::infrastructure::storage::{allow_alarm_audio_scope, StorageManager};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
+
+const MAX_ALARM_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct AudioFileInfo {
@@ -26,6 +29,7 @@ pub(crate) async fn scan_audio_files(app: AppHandle) -> Result<Vec<AudioFileInfo
             // A read-only directory may still contain playable user-provided audio.
             eprintln!("[Alarm] 内置提示音不可写: {error}");
         }
+        allow_alarm_audio_scope(&app, &audio_dir);
 
         let mut audio_files = Vec::new();
         let supported_extensions = ["wav", "mp3", "ogg", "m4a"];
@@ -62,6 +66,42 @@ pub(crate) async fn scan_audio_files(app: AppHandle) -> Result<Vec<AudioFileInfo
     })
     .await
     .map_err(|error| format!("扫描音频目录任务异常结束: {error}"))?
+}
+
+/// 读取托管目录中的闹钟提示音字节（用于资源协议受限时的 Blob 回退播放）
+#[tauri::command]
+pub(crate) async fn read_alarm_audio(
+    window: WebviewWindow,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    if window.label() != "main"
+        && !window
+            .label()
+            .starts_with(crate::infrastructure::quick_host::QUICK_HOST_LABEL_PREFIX)
+    {
+        return Err("当前窗口不能读取闹钟提示音".to_string());
+    }
+    let app = window.app_handle().clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let alarms = app.state::<AlarmScheduler>();
+        let _guard = alarms.migration_guard()?;
+        let audio_dir = app.state::<StorageManager>().layout()?.kits.join("Alarm");
+        let managed_path = validate_managed_audio_path(&audio_dir, &path)?;
+        let mut file =
+            File::open(&managed_path).map_err(|error| format!("打开提示音文件失败: {error}"))?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take((MAX_ALARM_AUDIO_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("读取提示音文件失败: {error}"))?;
+        if bytes.len() > MAX_ALARM_AUDIO_BYTES {
+            return Err("提示音文件超过 25 MB 上限".to_string());
+        }
+        Ok::<_, String>(bytes)
+    })
+    .await
+    .map_err(|error| format!("读取提示音任务异常结束: {error}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// 打开音频文件夹

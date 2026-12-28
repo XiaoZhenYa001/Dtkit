@@ -39,5 +39,5 @@ export function glassLuminance(grid, x, y, lightGlass, opacity) {
     const below = mix(grid[i + 9], grid[i + 10], gx - ix);
     const luminance = mix(above, below, gy - iy);
     // Approximate the central neutral tint in sRGB before comparing relative luminance.
-    return linear(mix(gamma(luminance), lightGlass ? .90 : .18, opacity * .43));
+    return linear(mix(gamma(luminance), lightGlass ? .90 : .18, opacity * .24));
 }

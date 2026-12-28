@@ -136,7 +136,7 @@ def test_filters_motion(context, base_url, errors):
     frame.locator('#notesTags [data-note-tag="灵感"]').click()
     frame.locator('#notesSearch').fill('工作 设计')
     expect(cards(frame)).to_have_count(1)
-    expect(card(frame, ONE).locator('mark')).to_have_count(2)
+    expect(card(frame, ONE).locator('mark')).to_have_count(3)
     frame.locator('#notesSearch').fill('"绿色的灵感"')
     expect(card(frame, TWO)).to_be_visible()
     frame.locator('#notesSearch').fill('')
@@ -311,13 +311,13 @@ def test_files(context, base_url, errors):
     assert call_count(page, 'import_sticky_notes') == 0
     frame.locator('#notesImportFile').set_input_files({'name': '导入灵感.md', 'mimeType': 'text/markdown', 'buffer': '## 一点想法\n- [ ] 去实现\n#灵感'.encode()})
     expect(frame.locator('#notesConfirm')).to_be_visible()
-    expect(frame.locator('#notesConfirmMessage')).to_contain_text('现有便签会完整保留')
+    expect(frame.locator('#notesConfirmMessage')).to_contain_text('现有记录会完整保留')
     frame.locator('#notesConfirmAccept').click()
     expect(cards(frame)).to_have_count(6)
     assert page.evaluate('window.__noteItems.some(note=>note.title==="导入灵感"&&note.content.includes("去实现"))')
     frame.locator('#notesImportFile').set_input_files({'name': 'backup.json', 'mimeType': 'application/json', 'buffer': json.dumps(backup, ensure_ascii=False).encode()})
     expect(frame.locator('#notesConfirm')).to_be_visible()
-    expect(frame.locator('#notesConfirmMessage')).to_contain_text('1 张会保留在回收站')
+    expect(frame.locator('#notesConfirmMessage')).to_contain_text('1 条会保留在回收站')
     frame.locator('#notesConfirmAccept').click()
     expect(frame.locator('#notesActiveCount')).to_have_text('11')
     expect(frame.locator('#notesTrashCount')).to_have_text('2')
@@ -364,13 +364,134 @@ def test_quick_visual(context, base_url, errors):
     page.close()
 
 
+def test_edit_and_complete(context, base_url, errors):
+    page, frame = open_library(context, base_url, errors, quick=True)
+    expect(card(frame, THREE).locator('[data-note-action="edit"]')).to_have_count(0)
+    frame.locator('#notesCreate').click()
+    frame.locator('#notesComposeTitle').fill('未提交的新草稿')
+    frame.locator('#notesComposeCancel').click()
+    card(frame, ONE).locator('[data-note-action="edit"]').click()
+    expect(frame.locator('#notesComposeTitle')).to_have_value('工作清单')
+    frame.locator('#notesComposeTitle').fill('编辑后的清单')
+    frame.locator('[data-compose-color="purple"]').click()
+    frame.locator('#notesComposeContent').press('Control+Enter')
+    expect(card(frame, ONE)).to_have_attribute('data-color', 'purple')
+    expect(card(frame, ONE).locator('h3')).to_have_text('编辑后的清单')
+    assert call_count(page, 'open_sticky_note') == 0
+    frame.locator('#notesCreate').click()
+    expect(frame.locator('#notesComposeTitle')).to_have_value('未提交的新草稿')
+    frame.locator('#notesComposeCancel').click()
+    frame.locator('[data-filter="active"]').click()
+    card(frame, ONE).locator('[data-note-action="complete"]').click()
+    expect(frame.locator('#notesCompletedCount')).to_have_text('1')
+    expect(card(frame, ONE)).to_have_count(0)
+    frame.locator('#notesCompletedTab').click()
+    expect(card(frame, ONE).locator('.notes-card__progress')).to_contain_text('1/2')
+    card(frame, ONE).locator('[data-note-action="reopen"]').click()
+    expect(frame.locator('#notesCompletedCount')).to_have_text('0')
+    frame.locator('#notesActiveTab').click()
+    card(frame, ONE).locator('[data-note-action="edit"]').click()
+    frame.locator('#notesComposeContent').fill('本地编辑')
+    page.evaluate('id => window.__notesUpdate(id,{revision:3,content:"外部编辑"})', ONE)
+    frame.locator('#notesComposeSubmit').click()
+    expect(frame.locator('#notesComposeNotice')).to_contain_text('其他位置')
+    expect(frame.locator('#notesComposeContent')).to_have_value('本地编辑')
+    frame.locator('#notesComposeCancel').click()
+    frame.locator('#notesConfirmAccept').click()
+    expect(card(frame, ONE)).to_contain_text('外部编辑')
+    page.close()
+
+
+def test_daily_workflows_and_page_settings(context, base_url, errors):
+    page, frame = open_library(context, base_url, errors)
+    # 1. Verify top-right host toggle renamed to 「页面设置」 and exposes 随记 settings
+    toggle = page.locator('[data-tool-page-toggle]')
+    expect(toggle).to_contain_text('页面设置')
+    toggle.click()
+    panel = page.locator('.tool-page-toolbar')
+    expect(panel).to_be_visible()
+    expect(panel).to_contain_text('随记 · 页面设置')
+    expect(page.locator('[data-tool-action="settings"]')).to_be_visible()
+    page.locator('[data-tool-action="settings"]').click()
+    expect(frame.locator('#notesSettings')).to_be_visible()
+    frame.locator('#notesNewCategoryName').fill('等待回复')
+    frame.locator('[data-new-tone="blue"]').click()
+    frame.locator('#notesAddCategoryForm button[type="submit"]').click()
+    expect(frame.locator('#notesCategoryManager')).to_contain_text('等待回复')
+    page.screenshot(path=str(OUTPUT / 'library-daily-settings.png'), full_page=True)
+    frame.locator('#notesSettings .notes-dialog-footer [data-close-dialog="notesSettings"]').click()
+    expect(frame.locator('#notesSettings')).not_to_be_visible()
+
+    # 2. Inline quick-capture bar with category 「加急」 and Ctrl+Enter save
+    quick_body = frame.locator('#notesQuickContent')
+    quick_body.click()
+    frame.locator('#notesQuickTitle').fill('修复接口超时')
+    quick_body.fill('先检查网关超时配置 #工作')
+    frame.locator('#notesQuickCategories [data-quick-category="加急"]').click()
+    quick_body.press('Control+Enter')
+    expect(cards(frame)).to_have_count(6)
+    urgent_card = frame.locator('#notesList > [data-urgent="true"]').first
+    expect(urgent_card).to_contain_text('修复接口超时')
+    expect(urgent_card).to_contain_text('加急')
+
+    # 3. Filter by category in sidebar
+    frame.locator('#notesCategories [data-filter-category="加急"]').click()
+    expect(cards(frame)).to_have_count(1)
+    frame.locator('#notesClearCategory').click()
+    expect(cards(frame)).to_have_count(6)
+
+    # 4. Card body click -> in-library editor with formatting toolbar, find, tag suggestion & autosave
+    urgent_card.locator('.notes-card__content').click()
+    expect(frame.locator('#notesComposer')).to_be_visible()
+    editor_area = frame.locator('#notesComposeContent')
+    editor_area.fill('检查网关\n- [ ] 验证重试')
+    editor_area.press('End')
+    editor_area.press('Enter')
+    expect(editor_area).to_have_value('检查网关\n- [ ] 验证重试\n- [ ] ')
+    editor_area.evaluate('e => e.setSelectionRange(0, 4)')
+    frame.locator('[data-editor-format="bold"]').click()
+    expect(editor_area).to_have_value('**检查网关**\n- [ ] 验证重试\n- [ ] ')
+    frame.locator('#notesEditorFindToggle').click()
+    frame.locator('#notesEditorFindInput').fill('网关')
+    expect(frame.locator('#notesEditorFindCount')).to_have_text('1/1')
+    frame.locator('#notesEditorFindClose').click()
+    frame.locator('#notesTagSuggestions [data-suggest-tag="灵感"]').click()
+    expect(frame.locator('#notesComposeTags')).to_have_value(re.compile(r'灵感'))
+    expect(frame.locator('#notesEditSaveStatus')).to_have_text('已自动保存', timeout=4000)
+    page.screenshot(path=str(OUTPUT / 'library-daily-composer.png'), full_page=True)
+    # Closing after autosave requires zero confirmation dialog
+    frame.locator('#notesComposeCancel').click()
+    expect(frame.locator('#notesComposer')).not_to_be_visible()
+    expect(frame.locator('#notesConfirm')).not_to_be_visible()
+    expect(urgent_card).to_contain_text('验证重试')
+
+    # 5. Toggle quick bar from 「页面设置」 and verify card click preference
+    toggle.click()
+    page.locator('[data-tool-action="toggle-quick-bar"]').click()
+    expect(frame.locator('#notesQuickCapture')).to_be_hidden()
+    toggle.click()
+    page.locator('[data-tool-action="toggle-quick-bar"]').click()
+    expect(frame.locator('#notesQuickCapture')).to_be_visible()
+
+    # 6. Timeline view with day dividers and screenshot review
+    frame.locator('[data-layout="timeline"]:is(button)').click()
+    expect(frame.locator('#notesList .notes-day-divider').first).to_be_visible()
+    settle_motion(frame)
+    page.screenshot(path=str(OUTPUT / 'library-daily-timeline.png'), full_page=True)
+    frame.locator('[data-layout="grid"]:is(button)').click()
+    settle_motion(frame)
+    frame.locator('#notesQuickContent').click()
+    page.screenshot(path=str(OUTPUT / 'library-daily-quick-capture.png'), full_page=True)
+    page.close()
+
+
 def run(base_url, selected=None):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     errors = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
-            for key, case in [('filters', test_filters_motion), ('composer', test_composer), ('bulk', test_bulk), ('files', test_files), ('quick', test_quick_visual)]:
+            for key, case in [('daily', test_daily_workflows_and_page_settings), ('edit', test_edit_and_complete), ('filters', test_filters_motion), ('composer', test_composer), ('bulk', test_bulk), ('files', test_files), ('quick', test_quick_visual)]:
                 if selected and selected != key:
                     continue
                 print('Sticky library UI: ' + key, flush=True)
@@ -392,7 +513,7 @@ def run(base_url, selected=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--case', choices=['filters', 'composer', 'bulk', 'files', 'quick'])
+    parser.add_argument('--case', choices=['daily', 'edit', 'filters', 'composer', 'bulk', 'files', 'quick'])
     args = parser.parse_args()
     with multi.production_url() as url:
         run(url, args.case)

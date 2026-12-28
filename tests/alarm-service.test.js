@@ -21,7 +21,12 @@ import {
 } from '../src/tools/alarm-clock/taskListView.js';
 import { createAlarmTask } from '../src/tools/alarm-clock/taskFactory.js';
 import { enqueueUniqueAudioTask } from '../src/tools/alarm-clock/audioManager.js';
-import { formatAudioFileSize } from '../src/tools/alarm-clock/actionConfigView.js';
+import {
+    displayAlarmAudioName,
+    formatAudioFileSize,
+    getAlarmAudioMetadata,
+    sortAlarmAudioFiles
+} from '../src/tools/alarm-clock/actionConfigView.js';
 import {
     ALARM_STORAGE_KEY,
     applyTriggeredAlarmTaskState,
@@ -248,6 +253,21 @@ test('sound alarms require a playable file and audio sizes handle invalid input'
     assert.equal(task.config.audioPath, 'C:\\Alarm\\tone.mp3');
     assert.equal(formatAudioFileSize(Number.NaN), '0 B');
     assert.equal(formatAudioFileSize(1536), '1.5 KB');
+    assert.equal(displayAlarmAudioName('dtkit-林间微风.wav'), '林间微风');
+    assert.equal(displayAlarmAudioName('dtkit-星河八音盒.wav'), '星河八音盒');
+    assert.equal(getAlarmAudioMetadata('dtkit-晴空钢琴.wav').kind, 'music');
+    assert.equal(getAlarmAudioMetadata('dtkit-晨光.wav').kind, 'chime');
+    assert.equal(getAlarmAudioMetadata('custom.mp3').kind, 'custom');
+    assert.deepEqual(
+        sortAlarmAudioFiles([
+            { name: 'user-b.mp3' },
+            { name: 'dtkit-轻钟.wav' },
+            { name: 'dtkit-活力晨醒.wav' },
+            { name: 'user-a.wav' },
+            { name: 'dtkit-林间微风.wav' }
+        ]).map(item => item.name),
+        ['dtkit-林间微风.wav', 'dtkit-活力晨醒.wav', 'dtkit-轻钟.wav', 'user-b.mp3', 'user-a.wav']
+    );
 });
 
 test('alarm store owns persistence and applies trigger state consistently', () => {

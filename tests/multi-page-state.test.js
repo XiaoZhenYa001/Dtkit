@@ -51,3 +51,18 @@ test('each page owns its navigation history and mutations cannot leak to another
     assert.notEqual(first.history, second.history);
     assert.notEqual(first.history[0], second.history[0]);
 });
+
+test('memo workspace pages and history resume in the unified timeline without losing filters', () => {
+    const original = localStorage.getItem;
+    const item = { toolId: 'memo', instanceId: 'm1' };
+    localStorage.getItem = () => JSON.stringify({ version: 1, activeTabId: 't',
+        tabs: [{ id: 't', title: '备忘录', history: [item], historyIndex: 0 }],
+        pages: [{ ...item, schema: 1, state: { version: 1, filter: 'archive', date: '2026-12-11' } }] });
+    try {
+        const restored = readToolWorkspace(id => id === 'sticky-notes' ? { icon: 'test' } : null);
+        assert.equal(restored.tabs[0].toolId, 'sticky-notes');
+        assert.equal(restored.tabs[0].title, '随记');
+        assert.equal(restored.pages.get('m1').toolId, 'sticky-notes');
+        assert.deepEqual(restored.pages.get('m1').state, { version: 1, filter: 'archive', date: '2026-12-11', layout: 'timeline' });
+    } finally { localStorage.getItem = original; }
+});

@@ -10,6 +10,26 @@ use std::{
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 const TONES: &[(&str, &[u8])] = &[
     (
+        "dtkit-林间微风.wav",
+        include_bytes!("../../assets/alarm-tones/dtkit-林间微风.wav"),
+    ),
+    (
+        "dtkit-星河八音盒.wav",
+        include_bytes!("../../assets/alarm-tones/dtkit-星河八音盒.wav"),
+    ),
+    (
+        "dtkit-晴空钢琴.wav",
+        include_bytes!("../../assets/alarm-tones/dtkit-晴空钢琴.wav"),
+    ),
+    (
+        "dtkit-云端竖琴.wav",
+        include_bytes!("../../assets/alarm-tones/dtkit-云端竖琴.wav"),
+    ),
+    (
+        "dtkit-活力晨醒.wav",
+        include_bytes!("../../assets/alarm-tones/dtkit-活力晨醒.wav"),
+    ),
+    (
         "dtkit-晨光.wav",
         include_bytes!("../../assets/alarm-tones/dtkit-晨光.wav"),
     ),

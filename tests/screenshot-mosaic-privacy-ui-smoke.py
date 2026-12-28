@@ -48,6 +48,7 @@ def test_region(context, base_url, errors):
       window.__overlayCalls=[];
       window.__TAURI__.core.invoke=async(command,args={})=>{
         window.__overlayCalls.push({command,args});
+        if(command==='finish_screen_region_capture')document.documentElement.dataset.captureFinished='true';
         if(command==='get_screen_region_capture')return {dataUrl:window.__captureFixture.image(),width:640,height:400,x:0,y:0};
         return null;
       };
@@ -56,11 +57,13 @@ def test_region(context, base_url, errors):
     expect(page.locator('#regionLoading')).to_be_hidden()
     page.mouse.move(100, 80); page.mouse.down(); page.mouse.move(1000, 800); page.mouse.up()
     page.keyboard.press('b')
+    # Set the test's opaque blue mask explicitly, independent of the default pen color.
+    smoke.set_input(page, '#regionColor', '#007aff')
     page.mouse.move(250, 200); page.mouse.down(); page.mouse.move(750, 600); page.mouse.up()
     page.keyboard.press('m')
     page.mouse.move(350, 300); page.mouse.down(); page.mouse.move(650, 500); page.mouse.up()
     page.keyboard.press('Enter')
-    page.wait_for_function('window.__overlayCalls.some(call=>call.command==="finish_screen_region_capture")')
+    expect(page.locator('html')).to_have_attribute('data-capture-finished', 'true')
     payload = page.evaluate('window.__overlayCalls.find(call=>call.command==="finish_screen_region_capture").args')
     image = Image.open(io.BytesIO(base64.b64decode(payload['dataUrl'].split(',')[1]))).convert('RGBA')
     # The fixture is 640x400 while the viewport is 1440x1000.

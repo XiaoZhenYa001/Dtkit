@@ -79,6 +79,8 @@ pub(crate) struct TriggeredAlarm {
     task: AlarmTask,
     trigger_id: String,
     triggered_at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    native_audio_started: bool,
 }
 
 impl TriggeredAlarm {
@@ -87,6 +89,7 @@ impl TriggeredAlarm {
             task,
             trigger_id: uuid::Uuid::new_v4().to_string(),
             triggered_at: Local::now().timestamp_millis(),
+            native_audio_started: false,
         }
     }
 }
@@ -140,17 +143,30 @@ impl AlarmScheduler {
     }
 
     #[cfg(windows)]
-    fn start_background_audio(&self, app: &AppHandle, task: &AlarmTask) -> Result<(), String> {
+    fn start_background_audio(&self, app: &AppHandle, task: &AlarmTask) -> Result<bool, String> {
         let path = managed_audio_path(app, task)?;
+        self.start_background_audio_with_path(app, task.id.clone(), path, false)
+    }
+
+    #[cfg(windows)]
+    fn start_background_audio_with_path(
+        &self,
+        app: &AppHandle,
+        task_id: String,
+        path: PathBuf,
+        force: bool,
+    ) -> Result<bool, String> {
         let cancel = Arc::new(AtomicBool::new(false));
-        let task_id = task.id.clone();
         {
             let mut playing = self
                 .background_audio
                 .lock()
                 .map_err(|_| "后台提醒音状态不可用".to_string())?;
-            if self.main_recovery_count.load(Ordering::Acquire) != 0 || has_audio_frontend(app) {
-                return Ok(());
+            if !force
+                && (self.main_recovery_count.load(Ordering::Acquire) != 0
+                    || has_audio_frontend(app))
+            {
+                return Ok(false);
             }
             if playing.len() >= MAX_BACKGROUND_AUDIO && !playing.contains_key(&task_id) {
                 return Err("同时播放的后台提醒音已达到上限".to_string());
@@ -189,7 +205,7 @@ impl AlarmScheduler {
             }
             return Err(format!("启动后台提醒音失败: {error}"));
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) async fn restore_saved_tasks(&self, app: &AppHandle) -> Result<(), String> {
@@ -276,10 +292,20 @@ impl AlarmScheduler {
 }
 
 #[cfg(windows)]
+fn window_can_play_foreground_audio(window: &WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+}
+
+#[cfg(windows)]
 fn has_audio_frontend(app: &AppHandle) -> bool {
-    app.get_webview_window("main").is_some()
+    let main_active = !crate::is_app_suspended()
+        && app
+            .get_webview_window("main")
+            .is_some_and(|window| window_can_play_foreground_audio(&window));
+    main_active
         || app.webview_windows().into_iter().any(|(label, window)| {
             label.starts_with(crate::infrastructure::quick_host::QUICK_HOST_LABEL_PREFIX)
+                && window_can_play_foreground_audio(&window)
                 && window.url().is_ok_and(|url| {
                     url.query_pairs()
                         .any(|(key, value)| key == "toolId" && value == "alarm-clock")
@@ -882,7 +908,6 @@ async fn wait_until(target: DateTime<Local>) {
     }
 }
 
-#[cfg(windows)]
 fn managed_audio_path(app: &AppHandle, task: &AlarmTask) -> Result<PathBuf, String> {
     let audio_root = app
         .state::<crate::infrastructure::storage::StorageManager>()
@@ -897,8 +922,10 @@ fn managed_audio_path(app: &AppHandle, task: &AlarmTask) -> Result<PathBuf, Stri
     validate_managed_audio_path(&audio_root, requested)
 }
 
-#[cfg(windows)]
-fn validate_managed_audio_path(audio_root: &Path, requested: &str) -> Result<PathBuf, String> {
+pub(crate) fn validate_managed_audio_path(
+    audio_root: &Path,
+    requested: &str,
+) -> Result<PathBuf, String> {
     let requested = Path::new(requested);
     if !requested.is_absolute() {
         return Err("提醒音文件路径无效".into());
@@ -920,13 +947,29 @@ fn validate_managed_audio_path(audio_root: &Path, requested: &str) -> Result<Pat
 }
 
 #[cfg(windows)]
+fn audio_mime_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
+        Some("m4a") => "audio/mp4",
+        _ => "audio/wav",
+    }
+}
+
+#[cfg(windows)]
 fn play_background_file(path: &Path, cancel: &AtomicBool) -> Result<(), String> {
     use windows::core::HSTRING;
-    use windows::Foundation::{TypedEventHandler, Uri};
+    use windows::Foundation::TypedEventHandler;
     use windows::Media::Core::MediaSource;
     use windows::Media::Playback::{
         MediaPlayer, MediaPlayerAudioCategory, MediaPlayerFailedEventArgs,
     };
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
     use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
     struct WinrtSession;
@@ -941,12 +984,43 @@ fn play_background_file(path: &Path, cancel: &AtomicBool) -> Result<(), String> 
     if cancel.load(Ordering::Acquire) {
         return Ok(());
     }
-    let file_url =
-        tauri::Url::from_file_path(path).map_err(|_| "提醒音文件不能转换为本地地址".to_string())?;
-    let uri = Uri::CreateUri(&HSTRING::from(file_url.as_str()))
-        .map_err(|error| format!("解析提醒音地址失败: {error}"))?;
-    let source =
-        MediaSource::CreateFromUri(&uri).map_err(|error| format!("打开提醒音文件失败: {error}"))?;
+    const MAX_NATIVE_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+    let mut file = File::open(path).map_err(|error| format!("打开提醒音文件失败: {error}"))?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take((MAX_NATIVE_AUDIO_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取提醒音文件失败: {error}"))?;
+    if bytes.is_empty() || bytes.len() > MAX_NATIVE_AUDIO_BYTES {
+        return Err("提醒音文件为空或超过 25 MB 上限".to_string());
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    // Load audio into an in-memory WinRT stream so MediaPlayer handles Unicode/Chinese
+    // paths and \\?\ canonical paths cleanly without holding a file lock.
+    let stream = InMemoryRandomAccessStream::new()
+        .map_err(|error| format!("创建音频内存流失败: {error}"))?;
+    let writer = DataWriter::CreateDataWriter(&stream)
+        .map_err(|error| format!("创建音频写入器失败: {error}"))?;
+    writer
+        .WriteBytes(&bytes)
+        .map_err(|error| format!("写入提醒音数据失败: {error}"))?;
+    writer
+        .StoreAsync()
+        .and_then(|op| op.get())
+        .map_err(|error| format!("提交提醒音数据失败: {error}"))?;
+    writer
+        .FlushAsync()
+        .and_then(|op| op.get())
+        .map_err(|error| format!("刷新提醒音数据失败: {error}"))?;
+    let _ = writer.DetachStream();
+    let _ = writer.Close();
+    stream
+        .Seek(0)
+        .map_err(|error| format!("重置提醒音流位置失败: {error}"))?;
+    let source = MediaSource::CreateFromStream(&stream, &HSTRING::from(audio_mime_type(path)))
+        .map_err(|error| format!("打开提醒音流失败: {error}"))?;
     let player =
         MediaPlayer::new().map_err(|error| format!("创建 Windows 音频播放器失败: {error}"))?;
     let failed = Arc::new(AtomicBool::new(false));
@@ -954,7 +1028,9 @@ fn play_background_file(path: &Path, cancel: &AtomicBool) -> Result<(), String> 
     let handler =
         TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(move |_, error| {
             eprintln!(
-                "[AlarmScheduler] Windows 无法解码提醒音: {:?}",
+                "[AlarmScheduler] Windows 无法解码提醒音: error={:?} code={:?} msg={:?}",
+                error.as_ref().map(MediaPlayerFailedEventArgs::Error),
+                error.as_ref().map(MediaPlayerFailedEventArgs::ExtendedErrorCode),
                 error.as_ref().map(MediaPlayerFailedEventArgs::ErrorMessage)
             );
             failed_callback.store(true, Ordering::Release);
@@ -1000,6 +1076,7 @@ fn play_background_file(path: &Path, cancel: &AtomicBool) -> Result<(), String> 
     })();
     let _ = player.Close();
     let _ = source.Close();
+    let _ = stream.Close();
     result
 }
 
@@ -1028,17 +1105,57 @@ fn trigger(app: &AppHandle, triggered: &TriggeredAlarm) {
         eprintln!("[AlarmScheduler] 执行动作失败（{}）：{}", task.name, error);
     }
 
+    let mut emitted = triggered.clone();
     #[cfg(windows)]
     if task.action == "sound" && !has_audio_frontend(app) {
-        if let Err(error) = app
+        match app
             .state::<AlarmScheduler>()
             .start_background_audio(app, task)
         {
-            eprintln!("[AlarmScheduler] 后台提醒音未能启动，系统通知仍有效：{error}");
+            Ok(started) => emitted.native_audio_started = started,
+            Err(error) => {
+                eprintln!("[AlarmScheduler] 后台提醒音未能启动，系统通知仍有效：{error}");
+            }
         }
     }
 
-    let _ = app.emit("alarm-triggered", triggered);
+    let _ = app.emit("alarm-triggered", &emitted);
+}
+
+#[tauri::command]
+pub(crate) fn play_background_alarm_audio(
+    window: WebviewWindow,
+    task_id: String,
+    audio_path: String,
+) -> Result<bool, String> {
+    if window.label() != "main"
+        && !window
+            .label()
+            .starts_with(crate::infrastructure::quick_host::QUICK_HOST_LABEL_PREFIX)
+    {
+        return Err("当前窗口不能播放后台提醒音".into());
+    }
+    if task_id.is_empty() || task_id.len() > 128 {
+        return Err("提醒任务标识无效".into());
+    }
+    #[cfg(windows)]
+    {
+        let app = window.app_handle();
+        let audio_root = app
+            .state::<crate::infrastructure::storage::StorageManager>()
+            .layout()?
+            .kits
+            .join("Alarm");
+        let path = validate_managed_audio_path(&audio_root, &audio_path)?;
+        window
+            .state::<AlarmScheduler>()
+            .start_background_audio_with_path(app, task_id, path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = audio_path;
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -1269,6 +1386,27 @@ mod tests {
             fixture.canonicalize().unwrap().parent(),
             Some(parent.as_path())
         );
+        fs::remove_dir_all(fixture).unwrap();
+        result.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an interactive Windows audio endpoint; run manually with canonicalized Chinese WAV"]
+    fn windows_media_player_opens_canonicalized_chinese_builtin_tone() {
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let fixture = parent.join(format!("dtkit-cn-audio-test-{}", uuid::Uuid::new_v4()));
+        let managed = fixture.join("Kits").join("Alarm");
+        crate::infrastructure::alarm_tones::ensure_builtin_tones(&managed).unwrap();
+        let requested = managed.join("dtkit-林间微风.wav");
+        let canonical = validate_managed_audio_path(&managed, requested.to_str().unwrap()).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_path = canonical.clone();
+        let worker = thread::spawn(move || play_background_file(&worker_path, &worker_cancel));
+        thread::sleep(Duration::from_millis(700));
+        cancel.store(true, Ordering::Release);
+        let result = worker.join().unwrap();
         fs::remove_dir_all(fixture).unwrap();
         result.unwrap();
     }

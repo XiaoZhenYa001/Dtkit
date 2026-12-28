@@ -20,8 +20,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost http: https:; frame-src 'self' data:; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost data: blob:; font-src 'self' data:; style-src 'self' blob:; script-src 'self' blob: 'wasm-unsafe-eval' 'sha256-dnS+SRE3hEIWdpKJKBrLqwNqGIyRH/sS6fjya0rxdyM='",
-      "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost http: https: ws://127.0.0.1:1420; frame-src 'self' data:; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost data: blob:; font-src 'self' data:; style-src 'self' blob: 'unsafe-inline'; script-src 'self' blob: 'wasm-unsafe-eval' 'sha256-dnS+SRE3hEIWdpKJKBrLqwNqGIyRH/sS6fjya0rxdyM='",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost http: https:; frame-src 'self' data: blob:; img-src 'self' asset: http://asset.localhost data: blob: http: https:; media-src 'self' asset: http://asset.localhost data: blob: http: https:; font-src 'self' data: blob: http: https:; style-src 'self' blob:; script-src 'self' blob: 'wasm-unsafe-eval' 'sha256-QIKx0Fyyvt6Iy/QGJ79qjCuU8zSgjXa5OkOuYZ5gKN4='; worker-src 'self' blob:",
+      "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost http: https: ws://127.0.0.1:1420; frame-src 'self' data: blob:; img-src 'self' asset: http://asset.localhost data: blob: http: https:; media-src 'self' asset: http://asset.localhost data: blob: http: https:; font-src 'self' data: blob: http: https:; style-src 'self' blob: 'unsafe-inline'; script-src 'self' blob: 'wasm-unsafe-eval' 'sha256-QIKx0Fyyvt6Iy/QGJ79qjCuU8zSgjXa5OkOuYZ5gKN4='; worker-src 'self' blob:",
       "assetProtocol": {
         "enable": true,
         "scope": [
@@ -33,7 +33,9 @@
     }
   },
   "bundle": {
-    "resources": { "../components/sendinfo-receiver/target/release/sendinfo-receiver.exe": "components/sendinfo-receiver.exe" },
+    "resources": {
+      "../components/sendinfo-receiver/target/release/sendinfo-receiver.exe": "components/sendinfo-receiver.exe"
+    },
     "active": true,
     "targets": "all",
     "icon": [

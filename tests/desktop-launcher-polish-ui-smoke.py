@@ -60,6 +60,42 @@ def unified_icon_plates(page):
     print('PASS: native artwork retains unified plate, intact images, all densities, reduced motion and high contrast',flush=True)
 
 
+def filter_motion(page):
+    # The sliding lens should stay aligned even when the window itself is scaled.
+    result = page.evaluate("""() => {
+        const panel = document.querySelector('#launcher');
+        const lens = document.querySelector('.filter-indicator');
+        const press = key => document.querySelector('[data-filter="'+key+'"]').dispatchEvent(
+            new MouseEvent('click', {bubbles:true, detail:1}));
+        const measure = () => {
+            const rect = lens.getBoundingClientRect();
+            return [rect.left, rect.top, rect.width, rect.height];
+        };
+        const original = panel.style.transform;
+        panel.style.transform = 'scale(.975)';
+        press('image');
+        const forward = lens.getAnimations()[0];
+        forward.pause(); forward.currentTime = 50;
+        const before = measure();
+        press('app');
+        const reverse = lens.getAnimations()[0];
+        reverse.pause(); reverse.currentTime = 0;
+        const after = measure();
+        reverse.finish();
+        panel.style.transform = original;
+        const target = document.querySelector('[data-filter=app]').getBoundingClientRect();
+        return {before, after, end: measure(), target: [target.left,target.top,target.width,target.height]};
+    }""")
+    for left,right in [('before','after'),('end','target')]:
+        assert all(abs(a-b)<1 for a,b in zip(result[left],result[right])),result
+    h.idle(page)
+    page.emulate_media(reduced_motion='reduce')
+    page.locator('[data-filter=all]').click()
+    assert page.locator('.filter-indicator').evaluate('n=>!n.getAnimations().length')
+    page.emulate_media(reduced_motion='no-preference')
+    print('PASS: filter reversal, panel scale and reduced motion', flush=True)
+
+
 def refresh_keeps_surface_motion(page):
     before=page.evaluate('''async()=>{
         const root=document.querySelector('#launcher');
@@ -96,6 +132,7 @@ def main():
             errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(base+'/desktop-organizer/space.html',wait_until='networkidle')
             h.open_panel(page);h.idle(page)
+            filter_motion(page)
             unified_icon_plates(page)
             refresh_keeps_surface_motion(page)
             icon=h.card(page,'Desktop shortcut.lnk').locator('.file-icon-img')

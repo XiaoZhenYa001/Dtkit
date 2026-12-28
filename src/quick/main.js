@@ -26,7 +26,7 @@ const TOOL_LABELS = Object.freeze({
     'context-menu': '右键菜单管理',
     'whiteboard': '白板', 'password-vault': '密码',
     'clipboard-puzzle': '剪贴板拼图',
-    'text-snippets': '文本片段库', 'screenshot-annotator': '截图与标注', 'region-mirror': '区域悬浮', 'sticky-notes': '便签', 'memo': '备忘录', 'timetable': '课表'
+    'text-snippets': '文本片段库', 'screenshot-annotator': '截图与标注', 'region-mirror': '区域悬浮', 'sticky-notes': '随记', 'timetable': '课表'
 });
 const RECENT_KEY = 'dtkit_quick_recent_actions';
 const invoke = (command, args = {}) => invokeCommand(command, args);
@@ -157,7 +157,7 @@ function toolActions(query = '') {
     const needle = query.toLowerCase();
     return Object.entries(TOOL_LABELS)
         .filter(([id]) => !disabledToolIds.has(id))
-        .filter(([id, label]) => !needle || `${id} ${label}`.toLowerCase().includes(needle))
+        .filter(([id, label]) => !needle || (id + ' ' + label + (id === 'sticky-notes' ? ' 便签 备忘录 memo' : '')).toLowerCase().includes(needle))
         .map(([toolId, label]) => ({
             label, detail: '在轻量窗口中打开', icon: 'tools', query: label,
             run: () => invoke('open_quick_host', { target: { kind: 'tool', toolId } })
@@ -282,6 +282,7 @@ async function renderTarget(target) {
         return;
     }
     content.classList.remove('quick-content--palette');
+    if (target.toolId === 'memo') target = { ...target, toolId: 'sticky-notes', timeline: true };
     const toolName = TOOL_LABELS[target.toolId] || target.toolId || '工具';
     document.title = `正在加载 ${toolName} · DtKit`;
     title.textContent = toolName;
@@ -301,7 +302,7 @@ async function renderTarget(target) {
         activeToolId = target.toolId;
         setToolChrome(target.toolId);
         pageRuntime.attachTool(tool);
-        await Promise.resolve(tool.init());
+        await Promise.resolve(target.timeline && tool.id === 'sticky-notes' ? tool.init({ timeline: true }) : tool.init());
         if (pageRuntime.disposed || generation !== renderGeneration) return;
         if (target.toolId === 'alarm-clock') {
             const { initializeAlarmService } = await import('../core/alarmService.js');

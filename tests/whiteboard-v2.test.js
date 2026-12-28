@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getElementBounds, hitTestElement, translateElement, constrainShape, fitCamera, zoomCamera, arrowHeadPoints } from '../src/tools/whiteboard/geometry.js';
+import { getElementBounds, hitTestElement, translateElement, constrainShape, fitCamera, zoomCamera, arrowHeadPoints, arrowHeadSize, getResizeHandles, resizeElement } from '../src/tools/whiteboard/geometry.js';
 import { drawStroke, paintStrokeIncrement } from '../src/tools/whiteboard/ink.js';
 import { normalizeDocumentV2, historyWeight, MAX_ELEMENTS, MAX_POINTS, MAX_STROKE_POINTS } from '../src/tools/whiteboard/document.js';
 
@@ -144,4 +144,20 @@ test('live ink appends the exact committed quadratic prefix once and exposes onl
     assert.equal(live.calls.filter(call => call[0] === 'quadraticCurveTo').length, stable.length);
     assert.ok(live.calls.filter(call => call[0] === 'stroke').every(call => call[1] === 1));
     assert.equal(live.globalAlpha, 0.7);
+});
+
+test('resize handles and resizeElement preserve proportions and minimum note bounds', () => {
+    const rect = shape('rect', { x1: 10, y1: 20, x2: 110, y2: 120 });
+    assert.deepEqual(getResizeHandles(rect).map(h => h.id), ['nw', 'ne', 'sw', 'se']);
+    resizeElement(rect, 'se', { x: 200, y: 150 }, true);
+    assert.deepEqual([rect.x1, rect.y1, rect.x2, rect.y2], [10, 20, 200, 210]);
+
+    const arrow = shape('arrow', { width: 10, x1: 0, y1: 0, x2: 100, y2: 0 });
+    assert.equal(arrowHeadSize(arrow.width), 32);
+    resizeElement(arrow, 'start', { x: 20, y: 5 }, true);
+    close(arrow.y1, 0);
+
+    const note = { id: 'n', type: 'note', color: '#242937', x: 50, y: 50, width: 220, height: 150, text: 'hi' };
+    resizeElement(note, 'nw', { x: 250, y: 190 }, false);
+    assert.ok(note.width >= 120 && note.height >= 80);
 });

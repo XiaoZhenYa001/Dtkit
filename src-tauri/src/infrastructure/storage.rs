@@ -541,6 +541,15 @@ fn directory_size(path: &Path) -> Result<u64, String> {
     Ok(total)
 }
 
+pub(crate) fn allow_alarm_audio_scope(app: &AppHandle, audio_dir: &Path) {
+    if let Err(error) = app.asset_protocol_scope().allow_directory(audio_dir, false) {
+        eprintln!(
+            "[StorageManager] 允许提示音资源目录访问失败（{}）: {error}",
+            audio_dir.display()
+        );
+    }
+}
+
 #[tauri::command]
 pub(crate) fn get_storage_layout(
     manager: tauri::State<'_, StorageManager>,
@@ -596,8 +605,11 @@ pub(crate) async fn migrate_storage_root(
         let _alarm_guard = alarms.migration_guard()?;
         let puzzles = migration_app.state::<super::clipboard_puzzle::PuzzleManager>();
         let _puzzle_guard = puzzles.migration_guard()?;
-        let memos = migration_app.state::<super::memos::MemoManager>();
-        let _memo_guard = memos.migration_guard()?;
+        let notes = migration_app.state::<super::sticky_notes::StickyNoteManager>();
+        let _notes_guard = notes.migration_guard()?;
+        if notes.has_open_notes() {
+            return Err("请先关闭便签小窗，确保内容保存后再迁移文件目录".into());
+        }
         let manager = migration_app.state::<StorageManager>();
         let current = manager.layout()?;
         let bootstrap_file = manager.bootstrap_file()?;
@@ -617,6 +629,7 @@ pub(crate) async fn migrate_storage_root(
     app.state::<super::snippets::SnippetManager>().invalidate();
     app.state::<super::sticky_notes::StickyNoteManager>()
         .invalidate();
+    allow_alarm_audio_scope(&app, &result.layout.kits.join("Alarm"));
     Ok(result)
 }
 

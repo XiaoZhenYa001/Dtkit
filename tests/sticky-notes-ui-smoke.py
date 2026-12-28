@@ -64,6 +64,32 @@ window.__TAURI__ = {
         window.__noteCalls.push({command,args:structuredClone(args)});
         if (window.__noteFailure[command]) throw window.__noteFailure[command];
         if (command === 'list_sticky_notes') return structuredClone(window.__noteItems);
+        if (command === 'update_library_sticky_note') {
+            const note = window.__noteItems.find(item => item.id === args.draft.id);
+            if (note?.opened || note?.trashedAt) throw '请先关闭小窗';
+            return window.__commitNoteSave(args.draft);
+        }
+        if (command === 'set_sticky_note_organization') {
+            const action = args.action;
+            window.__notesUpdate(args.id, ['pin','unpin'].includes(action)
+                ? {libraryPinned:action === 'pin'} : {archived:action === 'archive'});
+            return null;
+        }
+        if (command === 'set_sticky_note_completed') {
+            window.__notesUpdate(args.id,{completed:args.completed});
+            return null;
+        }
+        if (command === 'set_sticky_note_category') {
+            window.__notesUpdate(args.id,{category:args.category || ''});
+            return null;
+        }
+        if (command === 'create_sibling_sticky_note') {
+            const serial = String(window.__nextNoteNumber++).padStart(12,'0');
+            const note = window.__note({id:`cccccccc-cccc-4ccc-8ccc-${serial}`,title:'',content:'',opened:true,...args.seed});
+            window.__noteItems.push(note);
+            window.__notesEmit(note.id);
+            return structuredClone(note);
+        }
         if (command === 'get_sticky_note') {
             const note = window.__noteItems.find(item => item.id === args.id);
             if (!note) throw '便签不存在';
@@ -72,7 +98,7 @@ window.__TAURI__ = {
         if (command === 'create_sticky_note') {
             const serial = String(window.__nextNoteNumber++).padStart(12,'0');
             const note = window.__note({id:`aaaaaaaa-aaaa-4aaa-8aaa-${serial}`,title:'',content:'',...args.seed});
-            window.__noteItems.unshift(note);
+            window.__noteItems.push(note);
             window.__notesEmit(note.id);
             return structuredClone(note);
         }
@@ -208,10 +234,15 @@ def test_main_panel(browser, base_url, errors):
 
     # Open errors are visible and do not lose the persisted note.
     page.evaluate("window.__noteFailure.open_sticky_note = '创建便签窗口失败'")
-    note_card(page, NOTE_ID).locator('.notes-card__content[data-note-action="open"]').click()
+    note_card(page, NOTE_ID).locator('.notes-card__actions > [data-note-action="open"]').click()
     expect(tool_view(page).locator("#notesNotice")).to_contain_text("创建便签窗口失败")
     expect(note_card(page, NOTE_ID)).to_be_visible()
     page.evaluate("delete window.__noteFailure.open_sticky_note")
+    # Default card body click opens in-library editor without spawning desktop window.
+    note_card(page, NOTE_ID).locator('.notes-card__content').click()
+    expect(tool_view(page).locator('#notesComposer')).to_be_visible()
+    tool_view(page).locator('#notesComposeCancel').click()
+    expect(tool_view(page).locator('#notesComposer')).not_to_be_visible()
 
     note_card(page, NOTE_ID).locator('summary').click()
     note_card(page, NOTE_ID).locator('[data-note-action="trash"]').click()
@@ -275,6 +306,14 @@ def test_editor(browser, base_url, errors):
     tool_view(page).locator("#notePin").click()
     expect(tool_view(page).locator("#notePin")).to_have_attribute("aria-pressed", "false")
     page.wait_for_function("window.__noteItems[0].color === 'blue' && !window.__noteItems[0].pinned")
+    tool_view(page).locator("#noteCategory").select_option("加急")
+    page.wait_for_function("window.__noteItems[0].category === '加急'")
+    tool_view(page).locator("#noteTagInput").fill("日常")
+    tool_view(page).locator("#noteTagInput").press("Enter")
+    expect(tool_view(page).locator("#noteTagsList")).to_contain_text("#日常")
+    page.wait_for_function("Array.isArray(window.__noteItems[0].tags) && window.__noteItems[0].tags.includes('日常')")
+    tool_view(page).locator("#noteContent").press("Control+n")
+    wait_for_calls(page, "create_sibling_sticky_note", 1)
     expect(tool_view(page).locator("#noteSaveStatus")).to_have_attribute("data-state", "saved")
 
     # Delayed acknowledgments must not overwrite edits made while a save was in flight.

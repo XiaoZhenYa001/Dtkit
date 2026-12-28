@@ -11,13 +11,19 @@ export function createCategoryMotion({ window, reducedMotion }) {
         entry.files.style.removeProperty('height');
         entry.files.style.removeProperty('opacity');
         entry.files.style.removeProperty('display');
-        if (!entry.expanded) entry.clear();
+        if (!entry.expanded) {
+            entry.files.replaceChildren();
+            item.dataset.filesRendered = 'false';
+        }
     }
-    function setExpanded(item, expanded, render, clear) {
+    function measure(item) {
         const files = item.querySelector('.category-files');
         const previous = active.get(item);
         const from = previous || item.classList.contains('expanded') ? files.getBoundingClientRect().height : 0;
         const opacity = previous ? Number(window.getComputedStyle(files).opacity) : from ? 1 : 0;
+        return { item, files, previous, from, opacity };
+    }
+    function transition({ item, files, previous, from, opacity }, expanded, render) {
         if (previous) { active.delete(item); previous.animation?.cancel(); }
         files.style.display = 'block';
         files.style.height = 'auto';
@@ -28,7 +34,7 @@ export function createCategoryMotion({ window, reducedMotion }) {
         const to = expanded ? files.getBoundingClientRect().height : 0;
         item.classList.toggle('expanded', expanded);
         item.querySelector('.category-header').setAttribute('aria-expanded', String(expanded));
-        const entry = { files, expanded, clear, animation: null };
+        const entry = { files, expanded, animation: null };
         active.set(item, entry);
         if (reduced() || !files.animate || Math.abs(from - to) < 1) { finish(item, entry); return; }
         entry.animation = files.animate([
@@ -40,7 +46,11 @@ export function createCategoryMotion({ window, reducedMotion }) {
     function settle() { for (const [item, entry] of [...active]) finish(item, entry); }
     media.addEventListener('change', settle);
     return {
-        setExpanded,
+        setExpanded(item, expanded, render) { transition(measure(item), expanded, render); },
+        collapseAll(items) {
+            // Read in-flight heights together before any write changes the layout.
+            for (const pose of Array.from(items, measure)) transition(pose, false);
+        },
         refresh() { if (reduced()) settle(); },
         destroy() { settle(); media.removeEventListener('change', settle); }
     };

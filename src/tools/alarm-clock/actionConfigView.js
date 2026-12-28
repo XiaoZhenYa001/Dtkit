@@ -1,3 +1,70 @@
+const BUILTIN_ALARM_AUDIO_META = {
+    'dtkit-林间微风.wav': {
+        name: '林间微风',
+        kind: 'music',
+        tag: '音乐铃声',
+        subtitle: '轻快木琴 · 6.4s',
+        icon: 'ri-leaf-line',
+        order: 1
+    },
+    'dtkit-星河八音盒.wav': {
+        name: '星河八音盒',
+        kind: 'music',
+        tag: '音乐铃声',
+        subtitle: '梦幻音乐盒 · 7.2s',
+        icon: 'ri-star-line',
+        order: 2
+    },
+    'dtkit-晴空钢琴.wav': {
+        name: '晴空钢琴',
+        kind: 'music',
+        tag: '音乐铃声',
+        subtitle: '温暖电钢 · 6.8s',
+        icon: 'ri-music-2-line',
+        order: 3
+    },
+    'dtkit-云端竖琴.wav': {
+        name: '云端竖琴',
+        kind: 'music',
+        tag: '音乐铃声',
+        subtitle: '舒缓拨弦 · 6.4s',
+        icon: 'ri-moon-line',
+        order: 4
+    },
+    'dtkit-活力晨醒.wav': {
+        name: '活力晨醒',
+        kind: 'music',
+        tag: '音乐铃声',
+        subtitle: '清亮晨曲 · 6.0s',
+        icon: 'ri-flashlight-line',
+        order: 5
+    },
+    'dtkit-晨光.wav': {
+        name: '晨光',
+        kind: 'chime',
+        tag: '轻提示音',
+        subtitle: '柔和提示音 · 2.6s',
+        icon: 'ri-alarm-line',
+        order: 6
+    },
+    'dtkit-水滴.wav': {
+        name: '水滴',
+        kind: 'chime',
+        tag: '轻提示音',
+        subtitle: '清脆提示音 · 2.6s',
+        icon: 'ri-alarm-line',
+        order: 7
+    },
+    'dtkit-轻钟.wav': {
+        name: '轻钟',
+        kind: 'chime',
+        tag: '轻提示音',
+        subtitle: '静谧提示音 · 2.6s',
+        icon: 'ri-alarm-line',
+        order: 8
+    }
+};
+
 export function formatAudioFileSize(bytes) {
     const size = Number(bytes);
     if (!Number.isFinite(size) || size <= 0) return '0 B';
@@ -7,9 +74,50 @@ export function formatAudioFileSize(bytes) {
     return `${value} ${units[unitIndex]}`;
 }
 
+export function getAlarmAudioMetadata(name) {
+    const builtin = BUILTIN_ALARM_AUDIO_META[name];
+    if (builtin) return { ...builtin, builtin: true };
+    return {
+        name: name || '未命名音频',
+        kind: 'custom',
+        tag: '本地音频',
+        subtitle: '',
+        icon: 'ri-music-line',
+        order: Number.POSITIVE_INFINITY,
+        builtin: false
+    };
+}
+
 export function displayAlarmAudioName(name) {
-    const builtins = { 'dtkit-晨光.wav': '晨光', 'dtkit-水滴.wav': '水滴', 'dtkit-轻钟.wav': '轻钟' };
-    return builtins[name] || name || '未命名音频';
+    return getAlarmAudioMetadata(name).name;
+}
+
+export function sortAlarmAudioFiles(audioFiles) {
+    return [...audioFiles]
+        .map((audio, index) => ({
+            audio,
+            index,
+            order: getAlarmAudioMetadata(audio?.name).order
+        }))
+        .sort((left, right) => (left.order - right.order) || (left.index - right.index))
+        .map(entry => entry.audio);
+}
+
+export function syncAlarmAudioPreviewState(root, previewPath = '') {
+    if (!root) return;
+    const activePath = String(previewPath || '');
+    root.querySelectorAll('.alarm-audio-item').forEach(item => {
+        const previewing = Boolean(activePath) && item.dataset.audioPath === activePath;
+        item.classList.toggle('is-previewing', previewing);
+        const button = item.querySelector('.alarm-audio-preview-btn');
+        if (!button) return;
+        const label = item.dataset.audioName || '音频';
+        button.setAttribute('aria-pressed', String(previewing));
+        button.setAttribute('aria-label', previewing ? `停止预览 ${label}` : `预览 ${label}`);
+        button.title = previewing ? '停止试听' : '试听铃声';
+        const icon = button.querySelector('i');
+        if (icon) icon.className = previewing ? 'ri-stop-circle-line' : 'ri-play-line';
+    });
 }
 
 function selectAudioItem(items, selectedItem) {
@@ -22,35 +130,48 @@ function selectAudioItem(items, selectedItem) {
 }
 
 function createAudioItem(audio, selected, getItems, { signal, onPreview }) {
+    const meta = getAlarmAudioMetadata(audio.name);
     const item = document.createElement('div');
     item.className = `alarm-audio-item${selected ? ' selected' : ''}`;
     item.dataset.audioPath = String(audio.path || '');
-    item.dataset.audioName = displayAlarmAudioName(audio.name);
+    item.dataset.audioName = meta.name;
+    item.dataset.audioKind = meta.kind;
     item.setAttribute('role', 'radio');
     item.setAttribute('aria-checked', String(selected));
     item.tabIndex = selected ? 0 : -1;
 
     const icon = document.createElement('div');
     icon.className = 'alarm-audio-icon';
-    icon.innerHTML = '<i class="ri-music-2-line"></i>';
+    icon.innerHTML = `<i class="${meta.icon}" aria-hidden="true"></i><span class="alarm-audio-eq" aria-hidden="true"><span></span><span></span><span></span></span>`;
 
     const info = document.createElement('div');
     info.className = 'alarm-audio-info';
+    const head = document.createElement('div');
+    head.className = 'alarm-audio-head';
     const name = document.createElement('div');
     name.className = 'alarm-audio-name';
-    name.textContent = item.dataset.audioName;
-    name.title = name.textContent;
+    name.textContent = meta.name;
+    name.title = meta.name;
+    const badge = document.createElement('span');
+    badge.className = `alarm-audio-badge alarm-audio-badge--${meta.kind}`;
+    badge.textContent = meta.tag;
+    head.append(name, badge);
+
     const size = document.createElement('div');
     size.className = 'alarm-audio-size';
-    size.textContent = `${displayAlarmAudioName(audio.name) !== audio.name ? '内置 · ' : ''}${formatAudioFileSize(audio.size)}`;
-    info.append(name, size);
+    size.textContent = meta.subtitle
+        ? `${meta.subtitle} · ${formatAudioFileSize(audio.size)}`
+        : formatAudioFileSize(audio.size);
+    info.append(head, size);
 
     const previewButton = document.createElement('button');
     previewButton.className = 'alarm-audio-preview-btn';
     previewButton.type = 'button';
     previewButton.dataset.audioPath = item.dataset.audioPath;
-    previewButton.setAttribute('aria-label', `预览 ${name.textContent}`);
-    previewButton.innerHTML = '<i class="ri-play-line"></i>';
+    previewButton.setAttribute('aria-pressed', 'false');
+    previewButton.setAttribute('aria-label', `预览 ${meta.name}`);
+    previewButton.title = '试听铃声';
+    previewButton.innerHTML = '<i class="ri-play-line" aria-hidden="true"></i>';
     previewButton.addEventListener('click', event => {
         event.stopPropagation();
         void onPreview(item.dataset.audioPath);
@@ -88,20 +209,37 @@ function renderSoundConfig(container, audioFiles, handlers) {
     const group = document.createElement('div');
     group.className = 'alarm-input-group';
 
+    const playableFiles = sortAlarmAudioFiles(
+        audioFiles.filter(audio => String(audio?.path || '').length > 0)
+    );
+
+    const labelRow = document.createElement('div');
+    labelRow.className = 'alarm-label-row';
     const label = document.createElement('div');
     label.className = 'alarm-label';
-    label.textContent = '选择提示音';
-    label.title = '选择一个提示音，点击右侧播放按钮可试听';
+    label.title = '选择一个铃声，点击右侧播放按钮可试听或停止';
+    const labelText = document.createElement('span');
+    labelText.textContent = '选择提示音';
+    label.appendChild(labelText);
+    if (playableFiles.length > 0) {
+        const count = document.createElement('span');
+        count.className = 'alarm-audio-count';
+        count.textContent = `${playableFiles.length} 首`;
+        label.appendChild(count);
+    }
+
+    const tools = document.createElement('div');
+    tools.className = 'alarm-audio-tools';
     const openFolderButton = document.createElement('button');
     openFolderButton.className = 'alarm-open-folder-btn';
     openFolderButton.type = 'button';
     openFolderButton.title = '打开音频文件夹';
     openFolderButton.setAttribute('aria-label', '打开音频文件夹');
-    openFolderButton.innerHTML = '<i class="ri-folder-open-line"></i>';
+    openFolderButton.innerHTML = '<i class="ri-folder-open-line" aria-hidden="true"></i>';
     openFolderButton.addEventListener('click', () => void handlers.onOpenFolder(), {
         signal: handlers.signal
     });
-    label.appendChild(openFolderButton);
+    tools.appendChild(openFolderButton);
     if (handlers.onReload) {
         const reload = document.createElement('button');
         reload.className = 'alarm-open-folder-btn';
@@ -110,19 +248,19 @@ function renderSoundConfig(container, audioFiles, handlers) {
         reload.setAttribute('aria-label', '刷新提示音列表');
         reload.innerHTML = '<i class="ri-refresh-line" aria-hidden="true"></i>';
         reload.addEventListener('click', () => void handlers.onReload(), { signal: handlers.signal });
-        label.appendChild(reload);
+        tools.appendChild(reload);
     }
+    labelRow.append(label, tools);
 
     const list = document.createElement('div');
     list.className = 'alarm-audio-list';
     list.id = 'audioList';
     list.setAttribute('role', 'radiogroup');
     list.setAttribute('aria-label', '提示音列表');
-    const playableFiles = audioFiles.filter(audio => String(audio?.path || '').length > 0);
     if (playableFiles.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'alarm-no-audio';
-        empty.innerHTML = '<i class="ri-music-line alarm-audio-empty__icon"></i>';
+        empty.innerHTML = '<i class="ri-music-line alarm-audio-empty__icon" aria-hidden="true"></i>';
         const title = document.createElement('p');
         title.textContent = '未找到音频文件';
         const hint = document.createElement('p');
@@ -135,9 +273,10 @@ function renderSoundConfig(container, audioFiles, handlers) {
         playableFiles.forEach((audio, index) => {
             list.appendChild(createAudioItem(audio, index === 0, getItems, handlers));
         });
+        syncAlarmAudioPreviewState(list, handlers.getPreviewPath?.() || '');
     }
 
-    group.append(label, list);
+    group.append(labelRow, list);
     container.appendChild(group);
     return playableFiles.length > 0;
 }
@@ -149,7 +288,7 @@ function renderProgramConfig(container, { signal, onSelectProgram }) {
             <div class="alarm-file-picker">
                 <div class="alarm-file-path" id="selectedFilePath">未选择文件</div>
                 <button class="alarm-file-btn" id="selectFileBtn" type="button">
-                    <i class="ri-folder-open-line"></i> 浏览
+                    <i class="ri-folder-open-line" aria-hidden="true"></i> 浏览
                 </button>
             </div>
         </div>`;

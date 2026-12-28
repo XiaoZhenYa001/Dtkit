@@ -71,6 +71,13 @@ def scenario(manager, context, process):
     created_ids.append(legacy['id'])
     assert legacy['title'] == '' and legacy['content'] == ''
     assert legacy['color'] == 'yellow' and legacy['pinned'] is True
+    assert legacy['completed'] is False
+    draft = {key: legacy[key] for key in ['id', 'title', 'content', 'color', 'pinned', 'revision']}
+    draft.update(title=f'Library {token}', content='在便签库编辑', color='blue')
+    edited = invoke(manager, 'update_library_sticky_note', {'draft': draft})
+    assert edited['revision'] == 2 and not edited['opened']
+    assert edited['title'] == draft['title'] and edited['content'] == draft['content'] and edited['color'] == 'blue'
+    assert rejected(manager, 'update_library_sticky_note', {'draft': draft})
 
     first = invoke(manager, 'create_sticky_note', {'seed': {
         'title': f'Native {token}', 'content': '- [ ] 自动保存\n第二行 📝',
@@ -88,13 +95,14 @@ def scenario(manager, context, process):
     assert {note['id'] for note in invoke(manager, 'list_sticky_notes')} == before_import
     imported = invoke(manager, 'import_sticky_notes', {'notes': [
         {'id': first['id'], 'title': f'Imported {token}', 'content': 'preserved copy',
-         'color': 'green', 'pinned': True, 'revision': 999, 'createdAt': 1},
+         'color': 'green', 'pinned': True, 'completed': True, 'revision': 999, 'createdAt': 1},
         {'title': f'Trash {token}', 'trashedAt': 123},
     ]})
     created_ids.extend(note['id'] for note in imported)
     assert len(imported) == 2 and len({note['id'] for note in imported}) == 2
     assert all(note['id'] not in before_import and note['revision'] == 1 for note in imported)
-    assert imported[0]['createdAt'] > 1 and imported[0]['content'] == 'preserved copy'
+    assert imported[0]['createdAt'] == 1 and imported[0]['content'] == 'preserved copy'
+    assert imported[0]['completed'] is True and imported[1]['completed'] is False
     assert imported[1]['trashedAt'] is not None
     assert invoke(manager, 'get_sticky_note', {'id': first['id']})['content'] == first['content']
 
@@ -124,6 +132,16 @@ def scenario(manager, context, process):
         key: saved[key] for key in ['id', 'title', 'content', 'color', 'pinned', 'revision']
     }})
     assert rejected(manager, 'set_sticky_note_collapsed', {'id': first['id'], 'collapsed': True})
+    assert rejected(manager, 'update_library_sticky_note', {'draft': {
+        key: saved[key] for key in ['id', 'title', 'content', 'color', 'pinned', 'revision']
+    }})
+    assert rejected(editor, 'set_sticky_note_completed', {'id': legacy['id'], 'completed': True})
+    editor.locator('#noteComplete').click()
+    until(lambda: invoke(manager, 'get_sticky_note', {'id': first['id']})['completed'])
+    expect(editor.locator('#noteComplete')).to_have_attribute('aria-pressed', 'true')
+    invoke(manager, 'set_sticky_note_completed', {'id': first['id'], 'completed': False})
+    expect(editor.locator('#noteComplete')).to_have_attribute('aria-pressed', 'false')
+    assert invoke(manager, 'get_sticky_note', {'id': first['id']})['revision'] == saved['revision']
 
     handle = owned_handle(process, title)
     assert ctypes.windll.user32.IsWindowVisible(handle)
@@ -201,7 +219,7 @@ def scenario(manager, context, process):
     manager.locator('#notesRefresh').click()
     stored = invoke(manager, 'list_sticky_notes')
     expect(manager.locator('#notesActiveCount')).to_have_text(str(sum(
-        note['trashedAt'] is None for note in stored)))
+        note['trashedAt'] is None and not note['archived'] for note in stored)))
     expect(manager.locator('#notesOpenedCount')).to_have_text('0')
     invoke(manager, 'open_sticky_note', {'id': first['id']})
     until(lambda: any('sticky-note.html' in page.url for page in context.pages))
@@ -243,7 +261,7 @@ def scenario(manager, context, process):
             assert backup['format'] == 'dtkit-sticky-notes' and backup['version'] == 1
             assert isinstance(backup['exportedAt'], str) and backup['exportedAt'].endswith('Z')
             stored = invoke(manager, 'list_sticky_notes')
-            fields = ['title', 'content', 'color', 'pinned', 'createdAt', 'updatedAt', 'trashedAt']
+            fields = ['title', 'content', 'color', 'pinned', 'libraryPinned', 'archived', 'tags', 'completed', 'createdAt', 'updatedAt', 'trashedAt']
             expected_backup = [dict((key, note[key]) for key in fields) for note in stored]
             canonical = lambda notes: sorted(json.dumps(note, sort_keys=True) for note in notes)
             assert canonical(backup['notes']) == canonical(expected_backup)
@@ -260,7 +278,7 @@ def scenario(manager, context, process):
             invoke(manager, 'trash_sticky_note', {'id': note_id})
         invoke(manager, 'delete_sticky_note', {'id': note_id})
     assert {note['id'] for note in invoke(manager, 'list_sticky_notes')} == baseline
-    print('Native sticky notes: seeded create, atomic import, editor typing/autosave, isolation, '
+    print('Native sticky notes: seeded create, library edit, synchronized completion, atomic import, editor typing/autosave, isolation, '
           'hide/show, animated collapse, expanded geometry restore, queued close, '
           'template composer and downloaded JSON backup bytes passed', flush=True)
 

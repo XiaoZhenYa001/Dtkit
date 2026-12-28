@@ -15,8 +15,10 @@
             <header class="launcher-header">
                 <h1><i class="ri-layout-grid-line" aria-hidden="true"></i><span>桌面空间</span></h1>
                 <label class="launcher-search"><i class="ri-search-line" aria-hidden="true"></i><input id="spaceSearch" type="search" placeholder="搜索文件、文件夹与应用" aria-label="搜索文件、文件夹与应用" autocomplete="off" spellcheck="false"><kbd>Ctrl F</kbd></label>
-                <button id="refreshSpace" class="icon-button" type="button" aria-label="刷新空间" title="刷新 · F5"><i class="ri-refresh-line" aria-hidden="true"></i></button>
-                <button id="closeSpace" class="icon-button" type="button" aria-label="收起空间" title="收起 · Esc"><i class="ri-close-line" aria-hidden="true"></i></button>
+                <div class="launcher-actions">
+                    <button id="refreshSpace" class="icon-button" type="button" aria-label="刷新空间" title="刷新 · F5"><i class="ri-refresh-line" aria-hidden="true"></i></button>
+                    <button id="closeSpace" class="icon-button" type="button" aria-label="收起空间" title="收起 · Esc"><i class="ri-close-line" aria-hidden="true"></i></button>
+                </div>
             </header>
             <div class="launcher-navigation">
             <nav class="launcher-filters" aria-label="文件类别">
@@ -49,7 +51,22 @@
             <div class="preview-material" aria-hidden="true"></div>
             <div class="preview-inner"><header><div><strong id="previewName"></strong><small id="previewDetails"></small></div><div class="preview-actions"><button type="button" id="previewOpen">打开文件<i class="ri-external-link-line" aria-hidden="true"></i></button><button type="button" id="previewClose" class="icon-button" aria-label="关闭快速预览"><i class="ri-close-line" aria-hidden="true"></i></button></div></header><div class="preview-content" id="previewContent" aria-live="polite"></div></div>
         </section>
-        <menu class="launcher-menu" id="fileMenu" aria-label="文件操作" hidden><li><button type="button" data-action="open">打开<kbd>Enter</kbd></button></li><li><button type="button" data-action="preview">快速预览<kbd>Space</kbd></button></li><li><button type="button" data-action="pin">固定到空间</button></li><li class="menu-separator" role="separator"></li><li><button type="button" data-action="locate">在文件夹中显示</button></li><li><button type="button" data-action="copy">复制路径</button></li></menu>
+        <svg class="launcher-optics" width="0" height="0" aria-hidden="true" focusable="false">
+            <defs>
+                <filter id="spaceLens" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+                    <feImage id="spaceLensMap" width="100%" height="100%" preserveAspectRatio="none" result="offsets"/>
+                    <feDisplacementMap in="SourceGraphic" in2="offsets" scale="18" xChannelSelector="R" yChannelSelector="G"/>
+                </filter>
+            </defs>
+        </svg>
+        <menu class="launcher-menu" id="fileMenu" aria-label="文件操作" hidden>
+            <li><button type="button" data-action="open"><i class="ri-external-link-line" aria-hidden="true"></i>打开<kbd>Enter</kbd></button></li>
+            <li><button type="button" data-action="preview"><i class="ri-eye-line" aria-hidden="true"></i>快速预览<kbd>Space</kbd></button></li>
+            <li><button type="button" data-action="pin"><i class="ri-pushpin-line" aria-hidden="true"></i><span>固定到空间</span></button></li>
+            <li class="menu-separator" role="separator"></li>
+            <li><button type="button" data-action="locate"><i class="ri-folder-open-line" aria-hidden="true"></i>在文件夹中显示</button></li>
+            <li><button type="button" data-action="copy"><i class="ri-link" aria-hidden="true"></i>复制路径</button></li>
+        </menu>
     </main>
     <script type="module" src="launcher.js"></script>
 </body>

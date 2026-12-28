@@ -3,6 +3,8 @@ import {
     migrateLauncherPreferences, readLauncherPreferences, normalizeLauncherPreferences, orderedLauncherFiles,
     reorderLauncherFiles, setLauncherPinned
 } from './launcher-model.js';
+import { bindGlassPointer } from './glass-material.js';
+import { createLiquidMenu } from './launcher-glass.js';
 import { createLauncherMotion } from './launcher-motion.js';
 import { bindLauncherPointerDrag } from './launcher-pointer-drag.js';
 import { glassLuminance, observeIconTones } from './launcher-contrast.js';
@@ -52,6 +54,11 @@ const motion = createLauncherMotion({
     root, panel: root, material: $('.launcher-material'), inner: $('.launcher-inner'), lists,
     reducedMotion: () => getLauncherOptions().reducedMotion === true
 });
+const liquidMenu = createLiquidMenu(menu, motion);
+const glassPointer = bindGlassPointer(root, [
+    '.launcher-file', '.launcher-menu button', '.launcher-filters button', '.launcher-search',
+    '.launcher-breadcrumb button', '.icon-button', '#previewOpen', '#resetSpaceFilter', '#undoSpaceEdit'
+].join(','));
 const keyboardHelp = document.createElement('p');
 keyboardHelp.id = 'spaceKeyboardHelp'; keyboardHelp.hidden = true;
 keyboardHelp.textContent = '方向键切换项目，Enter 打开，空格预览，Shift+F10 打开菜单可固定或取消固定。Ctrl+Shift+左右方向键调整顺序，Ctrl+Z 撤销，Tab 离开文件区。';
@@ -119,6 +126,7 @@ function scheduleBackdropInk(scope = 'all') {
             updates.push({ target, ink, seam });
         }
         if (activeScope !== 'list') {
+            if (!menu.hidden) sample(menu);
             for (const target of root.querySelectorAll(inkControls)) {
                 sample(target, target, target.matches('h2,.launcher-search,#pinDropZone,#folderSummary'));
             }
@@ -346,6 +354,8 @@ function restoreFileFocus(id) {
 }
 function closeMenu({ restoreFocus = false } = {}) {
     const id = menuReturnId;
+    liquidMenu.cancel();
+    glassPointer.clear();
     menu.hidden = true; state.menuFile = null; menuReturnId = '';
     if (restoreFocus) restoreFileFocus(id);
 }
@@ -496,8 +506,8 @@ function animatePreview(opened, file, instant = false) {
     material.style.transform = opened ? 'none' : pose; material.style.opacity = opened ? '1' : '0'; inner.style.opacity = opened ? '1' : '0';
     if (instant || motion.reduced()) { if (!opened) { preview.hidden = true; clearPreviewContent(); } return Promise.resolve(); }
     return new Promise(resolve => {
-        motion.animate(material, [{ transform: from, opacity: fromOpacity }, { transform: opened ? 'none' : pose, opacity: opened ? 1 : 0 }], { duration: opened ? 340 : 220, easing: 'cubic-bezier(.2,.8,.2,1)' }, () => { if (token === previewMotionRevision && !state.previewOpen) { preview.hidden = true; clearPreviewContent(); } resolve(); });
-        motion.animate(inner, [{ opacity: textOpacity }, { opacity: opened ? 1 : 0 }], { duration: opened ? 200 : 100, delay: opened && hidden ? 50 : 0, easing: 'ease-out' });
+        motion.animate(material, [{ transform: from, opacity: fromOpacity }, { transform: opened ? 'none' : pose, opacity: opened ? 1 : 0 }], { duration: opened ? 260 : 200, easing: 'cubic-bezier(.23,1,.32,1)' }, () => { if (token === previewMotionRevision && !state.previewOpen) { preview.hidden = true; clearPreviewContent(); } resolve(); });
+        motion.animate(inner, [{ opacity: textOpacity }, { opacity: opened ? 1 : 0 }], { duration: opened ? 200 : 100, delay: opened && hidden ? 50 : 0, easing: 'cubic-bezier(.23,1,.32,1)' });
     });
 }
 function clearPreviewContent() {
@@ -561,15 +571,18 @@ function closePreview({ instant = false, restoreFocus = false } = {}) {
 }
 function showMenu(event, file, { keyboard = false } = {}) {
     event.preventDefault(); if (!file) return;
+    glassPointer.clear();
     menuReturnId = launcherFileId(file);
     select(menuReturnId); state.menuFile = file; menu.hidden = false;
-    menu.querySelector('[data-action=pin]').textContent = isPinned(file) ? '取消固定' : '固定到空间';
-    const bounds = root.getBoundingClientRect(), size = menu.getBoundingClientRect();
+    menu.querySelector('[data-action=pin] span').textContent = isPinned(file) ? '取消固定' : '固定到空间';
+    const bounds = root.getBoundingClientRect();
     const anchor = keyboard ? nodes.get(menuReturnId)?.getBoundingClientRect() : null;
     const x = anchor ? anchor.x + Math.min(24, anchor.width / 2) : event.clientX;
     const y = anchor ? anchor.bottom : event.clientY;
-    menu.style.left = `${Math.max(8, Math.min(x - bounds.x, bounds.width - size.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y - bounds.y, bounds.height - size.height - 8))}px`;
+    const plain = contrastMedia.matches || document.documentElement.dataset.nativeBackdrop === 'unavailable';
+    liquidMenu.show((x - bounds.x) * root.clientWidth / bounds.width,
+        (y - bounds.y) * root.clientHeight / bounds.height, keyboard, plain);
+    scheduleBackdropInk('chrome');
     menu.querySelector('button').focus({ preventScroll: true });
 }
 function clearDrop() {
@@ -680,7 +693,7 @@ function moveToGrid(drag, grid, before, instant = false) {
     commitEdit(next, drag.file, action, instant);
 }
 const resetPointer = bindLauncherPointerDrag({
-    root, lists, start: startDrag, cancel: finishDrag,
+    root, lists, start: startDrag, cancel: finishDrag, reducedMotion: motion.reduced,
     hover(element, x, y) {
         const target = dropTarget(element);
         previewDrop(target, target && target !== dropZone ? insertionBefore(target, x, y) : null);
@@ -711,12 +724,16 @@ lists.addEventListener('dblclick', event => {
 lists.addEventListener('contextmenu', event => showMenu(event, knownFile(event.target.closest('.launcher-card')?.dataset.id)));
 filters.addEventListener('click', event => {
     const button = event.target.closest('[data-filter]'); if (!button || state.filter === button.dataset.filter) return;
-    state.filter = button.dataset.filter; state.selected = ''; lists.scrollTop = 0; closeMenu(); render();
+    state.filter = button.dataset.filter; state.selected = ''; lists.scrollTop = 0; closeMenu();
+    render({ instant: event.detail === 0 });
 });
-function applySearch() { state.query = search.value.trim(); state.selected = ''; lists.scrollTop = 0; closeMenu(); render(); }
-$('#resetSpaceFilter').addEventListener('click', () => {
+function applySearch({ instant = true } = {}) {
+    state.query = search.value.trim(); state.selected = ''; lists.scrollTop = 0; closeMenu();
+    render({ instant });
+}
+$('#resetSpaceFilter').addEventListener('click', event => {
     if (!state.query) state.filter = 'all';
-    search.value = ''; applySearch(); search.focus();
+    search.value = ''; applySearch({ instant: event.detail === 0 }); search.focus();
 });
 search.addEventListener('compositionstart', () => { composing = true; });
 search.addEventListener('compositionend', () => { composing = false; applySearch(); });
@@ -895,6 +912,7 @@ async function initialize() {
 }
 window.addEventListener('pagehide', () => {
     state.destroyed = true; state.previewRevision++; state.folderRevision++; closeRevision++;
+    glassPointer.destroy(); liquidMenu.cancel();
     clearInterval(state.poll); observer.disconnect(); inkObserver.disconnect(); visibleCards.clear(); hydrator.destroy(); motion.destroy();
     if (contrastFrame) cancelAnimationFrame(contrastFrame);
     window.removeEventListener('dtkit:space-material-applied', scheduleFullInk);

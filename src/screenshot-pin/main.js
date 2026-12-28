@@ -28,6 +28,11 @@ let zoomScale = 1.0;
 let osdTimer = null;
 let sizeDebounce = null;
 let unlistenResized = null;
+let closing = false;
+let lastDownAt = 0;
+let lastDownX = 0;
+let lastDownY = 0;
+let dragCandidate = null;
 
 function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
@@ -123,10 +128,16 @@ async function saveImage() {
 }
 
 async function closePin() {
+    if (closing) return;
+    closing = true;
     try {
         await invoke('close_screenshot_pin');
     } catch {
-        currentWindow?.close?.().catch(() => {});
+        try {
+            await currentWindow?.close?.();
+        } catch {
+            closing = false;
+        }
     }
 }
 
@@ -155,15 +166,47 @@ async function init() {
 
 dragSurface?.addEventListener('pointerdown', event => {
     hideContextMenu();
-    if (event.button !== 0 || event.detail >= 2) return;
-    shell?.setAttribute('data-dragging', 'true');
-    currentWindow?.startDragging?.().catch(() => {}).finally(() => {
-        shell?.setAttribute('data-dragging', 'false');
-    });
+    if (event.button !== 0) return;
+    const now = performance.now();
+    if (now - lastDownAt <= 360 && Math.hypot(event.screenX - lastDownX, event.screenY - lastDownY) <= 8) {
+        lastDownAt = 0;
+        dragCandidate = null;
+        event.preventDefault();
+        void closePin();
+        return;
+    }
+    lastDownAt = now;
+    lastDownX = event.screenX;
+    lastDownY = event.screenY;
+    dragCandidate = { pointerId: event.pointerId, startX: event.screenX, startY: event.screenY };
+    try { dragSurface.setPointerCapture?.(event.pointerId); } catch {}
 }, { signal });
 
+dragSurface?.addEventListener('pointermove', event => {
+    if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
+    if (Math.hypot(event.screenX - dragCandidate.startX, event.screenY - dragCandidate.startY) >= 4) {
+        dragCandidate = null;
+        lastDownAt = 0;
+        try { dragSurface.releasePointerCapture?.(event.pointerId); } catch {}
+        shell?.setAttribute('data-dragging', 'true');
+        currentWindow?.startDragging?.().catch(() => {}).finally(() => {
+            shell?.setAttribute('data-dragging', 'false');
+        });
+    }
+}, { signal });
+
+for (const name of ['pointerup', 'pointercancel']) {
+    dragSurface?.addEventListener(name, event => {
+        if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
+        try { dragSurface.releasePointerCapture?.(event.pointerId); } catch {}
+        dragCandidate = null;
+    }, { signal });
+}
+
 dragSurface?.addEventListener('dblclick', () => {
-    closePin();
+    lastDownAt = 0;
+    dragCandidate = null;
+    void closePin();
 }, { signal });
 
 shell?.addEventListener('wheel', event => {

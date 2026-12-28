@@ -1,11 +1,20 @@
-const FIELDS = ['title', 'content', 'color', 'pinned'];
+const SCALAR_FIELDS = ['title', 'content', 'color', 'pinned', 'category'];
+
+function sameTags(left, right) {
+    const a = Array.isArray(left) ? left : [];
+    const b = Array.isArray(right) ? right : [];
+    return a.length === b.length && a.every((item, index) => item === b[index]);
+}
 
 export function sameNoteContent(left, right) {
-    return Boolean(left && right && FIELDS.every(key => left[key] === right[key]));
+    return Boolean(left && right
+        && ['title', 'content', 'color', 'pinned'].every(key => left[key] === right[key])
+        && (left.category ?? '') === (right.category ?? '')
+        && sameTags(left.tags, right.tags));
 }
 
 export function editableDraft(note) {
-    return {
+    const draft = {
         id: note.id,
         title: note.title,
         content: note.content,
@@ -13,6 +22,13 @@ export function editableDraft(note) {
         pinned: note.pinned,
         revision: note.revision
     };
+    if (typeof note.category === 'string') draft.category = note.category;
+    if (Array.isArray(note.tags)) draft.tags = [...note.tags];
+    return draft;
+}
+
+function cloneDraft(draft) {
+    return Array.isArray(draft.tags) ? { ...draft, tags: [...draft.tags] } : { ...draft };
 }
 
 // A single writer per note. An acknowledgment advances the revision, but never
@@ -28,7 +44,7 @@ export function createNoteAutosave({
     cancel = clearTimeout
 }) {
     let draft = editableDraft(initialNote);
-    let acknowledged = { ...draft };
+    let acknowledged = cloneDraft(draft);
     let timer = null;
     let running = null;
     let saving = false;
@@ -37,7 +53,7 @@ export function createNoteAutosave({
 
     const dirty = () => !sameNoteContent(draft, acknowledged);
     const snapshot = () => ({
-        draft: { ...draft },
+        draft: cloneDraft(draft),
         status: failure ? 'error' : saving ? 'saving' : dirty() ? 'pending' : 'saved',
         error: failure,
         dirty: dirty()
@@ -50,13 +66,13 @@ export function createNoteAutosave({
     const updateRecovery = () => {
         // During a write, even a reverted edit must be retained: the in-flight
         // value may become the server value before the reverted edit is saved.
-        if (dirty() || saving) remember({ ...draft });
+        if (dirty() || saving) remember(cloneDraft(draft));
         else forget();
     };
 
     async function drain() {
         while (!disposed && dirty()) {
-            const sent = { ...draft };
+            const sent = cloneDraft(draft);
             saving = true;
             notify();
             try {
@@ -79,7 +95,7 @@ export function createNoteAutosave({
                 throw failure;
             }
         }
-        return { ...acknowledged };
+        return cloneDraft(acknowledged);
     }
 
     function flush() {
@@ -95,8 +111,11 @@ export function createNoteAutosave({
 
     function edit(changes) {
         if (disposed) return;
-        for (const key of FIELDS) {
+        for (const key of SCALAR_FIELDS) {
             if (Object.hasOwn(changes, key)) draft[key] = changes[key];
+        }
+        if (Object.hasOwn(changes, 'tags') && Array.isArray(changes.tags)) {
+            draft.tags = [...changes.tags];
         }
         clearTimer();
         updateRecovery();
@@ -111,6 +130,15 @@ export function createNoteAutosave({
         }
     }
 
+    function syncExternal(changes) {
+        if (disposed || !changes) return;
+        if (Object.hasOwn(changes, 'category') && typeof changes.category === 'string') {
+            if ((draft.category ?? '') === (acknowledged.category ?? '')) draft.category = changes.category;
+            acknowledged.category = changes.category;
+        }
+        notify();
+    }
+
     function retry() {
         if (running) return running;
         failure = null;
@@ -123,6 +151,7 @@ export function createNoteAutosave({
         edit,
         flush,
         retry,
+        syncExternal,
         getState: snapshot,
         dispose() {
             disposed = true;

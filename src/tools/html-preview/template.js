@@ -59,7 +59,7 @@ export function getTemplate() {
                     <div id="previewNotice" class="html-preview-notice" role="status" hidden></div>
                     <div class="html-preview-frame-wrapper">
                         <div id="previewViewport" class="html-preview-viewport">
-                            <iframe id="previewFrame" class="html-preview-frame" sandbox="allow-scripts allow-modals" title="代码预览"></iframe>
+                            <iframe id="previewFrame" class="html-preview-frame" sandbox="allow-scripts allow-modals allow-forms allow-popups allow-downloads" title="代码预览"></iframe>
                         </div>
                         <div id="previewEmpty" class="html-preview-empty">
                             <span class="html-preview-empty-art" aria-hidden="true"><i class="ri-code-box-line"></i><span>&lt;/&gt;</span></span>

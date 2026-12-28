@@ -179,6 +179,24 @@ kbd {
 .quick-tool:empty { display: none; }
 .quick-tool .view-container { min-height: 100%; padding: 1rem; }
 
+/* These workspaces fill the window and provide their own keyboard hints. */
+html:is(.quick-tool--sticky-notes, .quick-tool--alarm-clock, .quick-tool--screenshot-annotator) {
+    .quick-shell {
+        grid-template-rows: 2.7rem minmax(0, 1fr);
+        background: #f4f7f8;
+        border-color: #76939c35;
+        color: #203139;
+    }
+    .quick-titlebar { border-color: #76939c26; }
+    .quick-window-button:not(:hover, .is-active) { color: inherit; }
+    .quick-footer { display: none; }
+    &:is([data-theme="dark"], .dark) .quick-shell { background: #151c22; color: #e4edf1; }
+    @media (prefers-color-scheme: dark) {
+        &:not([data-theme="light"]) .quick-shell { background: #151c22; color: #e4edf1; }
+    }
+}
+html:is(.quick-tool--sticky-notes, .quick-tool--alarm-clock) .quick-tool { height: 100%; }
+
 .quick-shell--whiteboard {
     --quick-board-chrome: rgba(255, 255, 255, .88);
     --quick-board-text: #85858e;

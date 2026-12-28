@@ -47,10 +47,11 @@ def launch(playwright, executable, fixture, tool_id='memo'):
         while time.monotonic() < deadline:
             if browser.contexts and browser.contexts[0].pages:
                 page = browser.contexts[0].pages[0]
-                if page.evaluate('Boolean(window.__TAURI__?.core?.invoke)'):
-                    layout = page.evaluate('window.__TAURI__.core.invoke("get_storage_layout")')
-                    assert Path(layout['root']).resolve() == (fixture / 'data').resolve(), layout
-                    return process, browser, page, log
+                # WebView2 may still be navigating away from its initial blank page.
+                page.wait_for_function('Boolean(window.__TAURI__?.core?.invoke)', timeout=25000)
+                layout = page.evaluate('window.__TAURI__.core.invoke("get_storage_layout")')
+                assert Path(layout['root']).resolve() == (fixture / 'data').resolve(), layout
+                return process, browser, page, log
             time.sleep(.1)
         raise AssertionError('Native bridge did not start')
     except Exception:
@@ -75,38 +76,73 @@ def invoke(page, command, args=None):
 
 
 def run(playwright, executable, fixture):
+    kits = fixture / 'data' / 'Kits'
+    old_memos = kits / 'Memos' / 'memos.json'
+    old_notes = kits / 'StickyNotes' / 'notes.json'
+    memo_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    sticky_id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    base = dict(pinned=True, createdAt=1681111111111, updatedAt=1681111111133, trashedAt=None, revision=3)
+    memo = dict(base, id=memo_id, title='长备忘录', body='原生迁移测试 📝' + '字'*30000,
+                tags=['测试'], archived=True)
+    sticky = dict(base, id=sticky_id, title='旧便签', content='保留内容', color='pink', completed=True)
+    for path, record in [(old_notes, sticky), (old_memos, memo)]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(version=1, notes=[record]), ensure_ascii=False), encoding='utf-8')
     process, browser, page, log = launch(playwright, executable, fixture)
     try:
-        assert invoke(page, 'list_memos') == []
-        page.evaluate('''async () => { window.memoEvents = []; window.memoUnlisten = await
-            window.__TAURI__.event.listen('memos-changed', e => window.memoEvents.push(e.payload)); }''')
-        note = invoke(page, 'create_memo', {'seed': {'title': '原生测试', 'body': '- [ ] 一项 📝', 'tags': ['测试']}})
-        draft = {key: note[key] for key in ('id', 'title', 'body', 'tags', 'revision')}
-        draft['body'] = '已保存的内容 📝'
-        updated = invoke(page, 'update_memo', {'draft': draft})
-        assert updated['revision'] == 2 and updated['body'] == draft['body']
-        conflict = page.evaluate('''async draft => {
-          try { await window.__TAURI__.core.invoke('update_memo', {draft}); return ''; }
+        page.wait_for_selector('#notesList[data-layout="timeline"]')
+        records = {note['id']: note for note in invoke(page, 'list_sticky_notes')}
+        assert set(records) == {sticky_id, memo_id}
+        assert records[sticky_id]['completed'] and records[sticky_id]['pinned']
+        note = records[memo_id]
+        assert note['content'] == memo['body'] and note['tags'] == memo['tags']
+        assert note['archived'] and note['libraryPinned'] and not note['pinned']
+        assert note['createdAt'] == memo['createdAt']
+        page.evaluate("""async () => { window.noteEvents = []; window.noteUnlisten = await
+            window.__TAURI__.event.listen('sticky-notes-changed', e => window.noteEvents.push(e.payload)); }""")
+        invoke(page, 'set_sticky_note_organization', dict(id=memo_id, action='unarchive'))
+        invoke(page, 'open_sticky_note', dict(id=memo_id))
+        deadline = time.monotonic() + 15
+        while not any('sticky-note.html' in p.url for p in page.context.pages):
+            assert time.monotonic() < deadline
+            page.wait_for_timeout(50)
+        editor = next(p for p in page.context.pages if 'sticky-note.html' in p.url)
+        editor.wait_for_selector('#noteContent:enabled')
+        assert editor.locator('#noteContent').input_value() == memo['body']
+        editor.locator('#noteContent').fill('小窗同步后的内容')
+        editor.locator('#noteClose').click()
+        page.wait_for_function("""async id => {
+            const n=await window.__TAURI__.core.invoke('get_sticky_note',{id});
+            return !n.opened && n.content === '小窗同步后的内容' && window.noteEvents.some(e=>e.id===id);
+        }""", arg=memo_id)
+        note = invoke(page, 'get_sticky_note', dict(id=memo_id))
+        assert note['tags'] == ['测试'] and note['libraryPinned'] and not note['archived']
+        draft = {key: note[key] for key in ('id', 'title', 'content', 'color', 'pinned', 'tags', 'revision')}
+        draft.update(content='已保存的内容 📝', tags=['已改'])
+        updated = invoke(page, 'update_library_sticky_note', {'draft': draft})
+        assert updated['revision'] == note['revision'] + 1
+        conflict = page.evaluate("""async draft => {
+          try { await window.__TAURI__.core.invoke('update_library_sticky_note', {draft}); return ''; }
           catch (error) { return String(error); }
-        }''', draft)
-        assert '冲突' in conflict
-        archived = invoke(page, 'set_memo_state', {'id': note['id'], 'revision': 2, 'action': 'archive'})
-        assert archived['archived'] and archived['revision'] == 3
-        page.wait_for_function('id => window.memoEvents.some(e => e.id === id)', arg=note['id'])
+        }""", draft)
+        assert '其他位置' in conflict
+        invoke(page, 'set_sticky_note_organization', dict(id=memo_id, action='archive'))
+        invoke(page, 'trash_sticky_note', dict(id=sticky_id))
+        invoke(page, 'delete_sticky_note', dict(id=sticky_id))
     finally:
         stop(process, browser, log)
 
-    process, browser, page, log = launch(playwright, executable, fixture)
+    process, browser, page, log = launch(playwright, executable, fixture, 'sticky-notes')
     try:
-        notes = invoke(page, 'list_memos')
-        assert len(notes) == 1 and notes[0]['body'] == '已保存的内容 📝' and notes[0]['archived']
-        trashed = invoke(page, 'set_memo_state', {'id': note['id'], 'revision': notes[0]['revision'], 'action': 'trash'})
-        restored = invoke(page, 'set_memo_state', {'id': note['id'], 'revision': trashed['revision'], 'action': 'restore'})
-        assert restored['trashedAt'] is None and restored['archived']
-        trashed = invoke(page, 'set_memo_state', {'id': note['id'], 'revision': restored['revision'], 'action': 'trash'})
-        invoke(page, 'delete_memo_permanently', {'id': note['id'], 'revision': trashed['revision']})
-        assert invoke(page, 'list_memos') == []
-        print('Native memo IPC: persistence across restart, revision conflicts, events, archive and trash passed')
+        notes = invoke(page, 'list_sticky_notes')
+        assert len(notes) == 1 and notes[0]['content'] == draft['content'] and notes[0]['archived']
+        assert notes[0]['tags'] == ['已改']
+        invoke(page, 'trash_sticky_note', dict(id=memo_id))
+        invoke(page, 'restore_sticky_note', dict(id=memo_id))
+        assert invoke(page, 'get_sticky_note', dict(id=memo_id))['archived']
+        assert json.loads(old_notes.read_text(encoding='utf-8'))['notes'] == [sticky]
+        assert json.loads(old_memos.read_text(encoding='utf-8'))['notes'] == [memo]
+        print('PASS: memo launcher, migration, long text, desktop synchronization, revision conflict, archive, restart')
     finally:
         stop(process, browser, log)
 

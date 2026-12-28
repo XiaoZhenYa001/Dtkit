@@ -93,6 +93,52 @@ def rounded_material_pixels(browser,base):
         context.close()
     print('PASS: whole corner exterior stays unchanged at 1x/1.5x/2x in translucent and fallback material')
 
+def menu_glass(page):
+    file = h.button(page, 'Alpha.txt')
+    menu = page.locator('#fileMenu')
+    bridge = page.locator('.launcher-menu-bridge')
+    hits = page.locator('[data-lens-hit]')
+    file.hover()
+    expect(hits).to_have_count(1)
+    page.wait_for_function("!!document.querySelector('.launcher-file[data-lens-hit]')?.style.getPropertyValue('--lens-x')")
+    # Inspect the opening synchronously, before a fast machine can finish the animation.
+    def open_at_pointer():
+        return file.evaluate("""node => {
+            const rect = node.getBoundingClientRect();
+            node.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true,
+                clientX:rect.left + 20, clientY:rect.top + 20}));
+            return ['.launcher-menu-bridge','#fileMenu'].map(s=>document.querySelector(s).getAnimations().length);
+        }""")
+    assert open_at_pointer() == [1, 1]
+    h.idle(page)
+    expect(bridge).to_be_hidden()
+    expect(menu).to_be_visible()
+    assert page.locator('#spaceLensMap').get_attribute('href').startswith('data:image/png')
+    assert '#spaceLens' in menu.evaluate('n=>getComputedStyle(n).backdropFilter')
+    row = menu.locator('[data-action="preview"]')
+    row.hover()
+    expect(row).to_be_focused()
+    expect(hits).to_have_count(1)
+    expect(row).to_have_attribute('data-lens-hit', '')
+    expect(row).to_have_css('outline-style', 'none')
+    page.keyboard.press('ArrowDown')
+    expect(hits).to_have_count(0)
+    expect(menu.locator('[data-action="pin"]')).to_be_focused()
+    expect(menu.locator('[data-action="pin"]')).to_have_css('outline-style', 'solid')
+    row.hover()
+    menu.locator('.menu-separator').hover()
+    expect(hits).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(menu).to_be_hidden()
+    page.emulate_media(reduced_motion='reduce')
+    assert open_at_pointer() == [0, 0]
+    expect(menu).to_be_visible()
+    expect(bridge).to_be_hidden()
+    page.keyboard.press('Escape')
+    page.emulate_media(reduced_motion='no-preference')
+    h.idle(page)
+    print('PASS: one local highlight, refracting menu, pointer/keyboard handoff and reduced motion')
+
 def main():
     base,close=h.local_test_url()
     OUT.mkdir(parents=True,exist_ok=True)
@@ -172,7 +218,8 @@ def main():
             backdrop('linear-gradient(90deg, #777, #bbb)', [(.18+.04*i) for i in range(9)]*5, False, 50)
             assert page.locator('.file-name[data-ink=dark]').count() and page.locator('.file-name[data-ink=light]').count()
             assert page.locator('.file-name[data-seam]').count() == 0
-            print('PASS: static glass pixels, no card hover glow, separate artwork/caption ink on mixed desktop')
+            print('PASS: static blank glass, stable icon artwork, separate artwork/caption ink on mixed desktop')
+            menu_glass(page)
             # The fallback is one uniform surface: old local desktop ink must
             # not survive on top of it, even on a mixed-brightness desktop.
             page.evaluate("window.__emit('desktop-space-opened',{session:51,lightBackground:false,backgroundLuminance:Array(45).fill(.95)})")
@@ -181,6 +228,7 @@ def main():
             expect(page.locator('html')).to_have_attribute('data-native-backdrop','unavailable')
             assert surface.evaluate('node=>getComputedStyle(node).backdropFilter')=='none'
             assert surface.evaluate('node=>getComputedStyle(node).backgroundColor').endswith('0.96)')
+            expect(page.locator('#fileMenu')).to_have_css('backdrop-filter', 'none')
             page.wait_for_function("!document.querySelector('.launcher-card[data-ink]')")
             assert page.locator('.launcher-file').first.evaluate('node=>getComputedStyle(node).color')=='rgb(244, 246, 251)'
             page.evaluate("window.__emit('desktop-space-material',{available:true})")

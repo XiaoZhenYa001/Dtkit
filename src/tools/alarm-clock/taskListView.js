@@ -1,7 +1,15 @@
 import { escapeHtml } from '../../core/html.js';
+import { displayAlarmAudioName } from './actionConfigView.js';
 
 const TASK_TYPES = { countdown: '倒计时', fixed: '固定时间', hourly: '整点报时', interval: '间隔提醒' };
 const ACTION_TYPES = { notify: '消息通知', sound: '提示音', run: '运行程序', shutdown: '关闭电脑', lock: '锁定屏幕' };
+const ACTION_ICONS = {
+    notify: 'ri-alarm-line',
+    sound: 'ri-music-2-line',
+    run: 'ri-terminal-box-line',
+    shutdown: 'ri-computer-line',
+    lock: 'ri-lock-2-line'
+};
 
 export function formatAlarmDuration(seconds) {
     if (!Number.isFinite(seconds) || seconds <= 0) return '00:00:00';
@@ -37,6 +45,14 @@ export function getAlarmScheduleLabel(task) {
     return time + ' · ' + repeat;
 }
 
+function getActionMetaLabel(task) {
+    const base = ACTION_TYPES[task.action] || '未知动作';
+    if (task.action === 'sound' && task.config?.audioName) {
+        return `${base} · ${displayAlarmAudioName(task.config.audioName)}`;
+    }
+    return base;
+}
+
 function createActionButtons(task) {
     let action = 'pause', icon = 'ri-pause-line', label = '暂停提醒';
     if (!task.enabled) {
@@ -56,10 +72,14 @@ function createTaskCard(task, handlers) {
     const status = getAlarmTaskStatus(task);
     card.className = 'alarm-task-card' + (status === 'completed' ? ' disabled' : status === 'paused' ? ' paused' : '');
     card.dataset.taskId = task.id;
+    card.dataset.status = status;
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', task.name);
     const statusLabel = status === 'active' ? '进行中' : status === 'paused' ? '已暂停'
         : task.type === 'countdown' && task.config.remainingSeconds <= 0 ? '已完成' : '已关闭';
+    const actionIcon = ACTION_ICONS[task.action] || 'ri-alarm-line';
+    const actionLabel = getActionMetaLabel(task);
+    const actionTone = ACTION_TYPES[task.action] ? task.action : 'notify';
     card.innerHTML = `
         <button type="button" class="alarm-task-drag-handle" title="拖动排序，或按上下方向键调整" aria-label="调整提醒顺序"${handlers.reorderable === false ? ' hidden' : ''}><i class="ri-drag-move-2-line" aria-hidden="true"></i></button>
         <div class="alarm-task-time-block">
@@ -67,11 +87,11 @@ function createTaskCard(task, handlers) {
             <span class="alarm-task-status">${statusLabel}</span>
         </div>
         <div class="alarm-task-info">
-            <div class="alarm-task-name">${escapeHtml(task.name)}</div>
+            <div class="alarm-task-name" title="${escapeHtml(task.name)}">${escapeHtml(task.name)}</div>
             <div class="alarm-task-schedule">${escapeHtml(getAlarmScheduleLabel(task))}</div>
             <div class="alarm-task-meta">
-                <span class="alarm-task-meta-item">${TASK_TYPES[task.type] || '未知类型'}</span>
-                <span class="alarm-task-meta-item">${ACTION_TYPES[task.action] || '未知动作'}</span>
+                <span class="alarm-task-meta-item"><i class="ri-time-line" aria-hidden="true"></i>${TASK_TYPES[task.type] || '未知类型'}</span>
+                <span class="alarm-task-meta-item alarm-task-meta-item--action" data-action-tone="${actionTone}" title="${escapeHtml(actionLabel)}"><i class="${actionIcon}" aria-hidden="true"></i><span>${escapeHtml(actionLabel)}</span></span>
             </div>
         </div>
         <div class="alarm-task-actions">${createActionButtons(task)}</div>`;
@@ -151,8 +171,8 @@ export function renderAlarmTaskList(panel, tasks, handlers) {
         const filtered = handlers.reorderable === false;
         panel.innerHTML = `<div class="alarm-list-empty" id="emptyListHint">
             <i class="ri-alarm-line" aria-hidden="true"></i>
-            <p>${filtered ? '这里暂时没有提醒' : '让每一件重要的事，准时发生。'}</p>
-            <p class="alarm-list-empty-sub">${filtered ? '切换分类，查看其他提醒。' : '从一个 5 分钟的小休息开始。'}</p>
+            <p>${filtered ? '这里暂时没有提醒' : '还没有提醒'}</p>
+            <p class="alarm-list-empty-sub">${filtered ? '切换分类，查看其他提醒。' : '一键计时会在倒计时结束时发送消息通知。'}</p>
             ${filtered ? '' : '<button type="button" class="alarm-empty-create">创建第一个提醒 <i class="ri-add-line" aria-hidden="true"></i></button>'}</div>`;
         panel.querySelector('.alarm-empty-create')?.addEventListener('click', handlers.onCreate);
         return;

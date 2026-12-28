@@ -301,7 +301,8 @@ function initCallbacks() {
         onUpdateContentView: updateContentView,
         onUpdateBackForwardButtons: updateBackForwardButtons,
         onBeforeCloseTab: tabId => toolPageHost?.prepareCloseTab(tabId),
-        onCloseTab: tabId => toolPageHost?.prune(tabId)
+        onCloseTab: tabId => toolPageHost?.prune(tabId),
+        onReorderTabs: () => toolPageHost?.persist?.().catch(error => console.error('标签页顺序保存失败', error))
     });
 
     // 导航组件回调

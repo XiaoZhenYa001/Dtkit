@@ -1,5 +1,5 @@
 import { launcherFallbackIcon } from '../../desktop-organizer/launcher-icons.js';
-import { applyGlassSettings } from '../../desktop-organizer/glass-material.js';
+import { applyGlassSettings, bindGlassPointer } from '../../desktop-organizer/glass-material.js';
 
 const FILES = [
     { id: 'folder', name: '项目资料', category: 'folder', is_folder: true },
@@ -14,11 +14,11 @@ const DENSITIES = { small: '紧凑', medium: '标准', large: '宽松' };
 
 export function spaceSettingsPreviewMarkup() {
     return `<section class="space-detail-preview" data-appearance="dark" aria-label="桌面空间实时演示">
-        <header class="space-demo-heading"><div><strong>实时演示</strong><span>拖动下方设置，即时查看效果</span></div>
+        <header class="space-demo-heading"><div><strong>实时演示</strong><span>调整设置，即时查看效果</span></div>
             <div class="space-demo-backgrounds" role="group" aria-label="演示背景">${[['light', '浅色'], ['dark', '深色'], ['mixed', '混合']].map(([value, label]) => `<button type="button" data-preview-background="${value}" aria-pressed="${value === 'mixed'}"><i aria-hidden="true"></i>${label}</button>`).join('')}</div>
         </header>
         <div class="space-demo-stage" data-preview-stage data-background="mixed">
-            <div class="space-demo-wallpaper" aria-hidden="true"><span class="space-demo-desktop-label">09:41<small>留一点空间，给新的想法。</small></span><span class="space-demo-desktop-note"><i class="ri-file-text-line"></i>周计划</span><span class="space-demo-desktop-folder"><i class="ri-folder-2-line"></i>灵感</span></div>
+            <div class="space-demo-wallpaper" aria-hidden="true"><span class="space-demo-desktop-label">09:41</span><span class="space-demo-desktop-note"><i class="ri-file-text-line"></i>周计划</span><span class="space-demo-desktop-folder"><i class="ri-folder-2-line"></i>灵感</span></div>
             <div class="space-detail-preview-surface liquid-glass" data-appearance="dark" data-icon-size="medium" aria-label="示例桌面空间">
                 <header class="space-demo-panel-heading"><strong><i class="ri-layout-grid-line" aria-hidden="true"></i><span>空间</span></strong><label class="space-detail-preview-search"><i class="ri-search-line" aria-hidden="true"></i><input data-preview-search aria-label="搜索示例文件" placeholder="搜索示例文件" autocomplete="off"></label></header>
                 <nav class="space-demo-filters" aria-label="示例文件筛选">${FILTERS.map(([value, label]) => `<button type="button" data-preview-filter="${value}" aria-pressed="${value === 'all'}">${label}</button>`).join('')}</nav>
@@ -36,6 +36,7 @@ export function spaceSettingsPreviewMarkup() {
 
 export function mountSpaceSettingsPreview(root) {
     const surface = root.querySelector('.space-detail-preview-surface');
+    const highlight = bindGlassPointer(surface, '.space-demo-file, .space-demo-filters button, .space-detail-preview-search');
     const stage = root.querySelector('[data-preview-stage]');
     const grid = root.querySelector('[data-preview-grid]');
     const quickLook = root.querySelector('[data-preview-quick-look]');
@@ -89,7 +90,7 @@ export function mountSpaceSettingsPreview(root) {
         surface.hidden = !visible;
         root.querySelector('[data-preview-collapsed]').hidden = visible;
         root.querySelector('[data-preview-action="blur"]').disabled = !visible;
-        if (visible && !reduced()) animation = surface.animate([{ opacity: .25, transform: 'translateY(7px) scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.75,.25,1)' });
+        if (visible && !reduced()) animation = surface.animate([{ opacity: .25, transform: 'translateY(7px) scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.23,1,.32,1)' });
         if (!visible) setQuickLookOpen(false);
         else refreshInk();
     }
@@ -179,6 +180,6 @@ export function mountSpaceSettingsPreview(root) {
             if (reduced()) animation?.cancel();
             if (layoutChanged) refreshInk();
         },
-        destroy() { controller.abort(); resizeObserver.disconnect(); animation?.cancel(); if (paintFrame) window.cancelAnimationFrame(paintFrame); }
+        destroy() { highlight.destroy(); controller.abort(); resizeObserver.disconnect(); animation?.cancel(); if (paintFrame) window.cancelAnimationFrame(paintFrame); }
     };
 }

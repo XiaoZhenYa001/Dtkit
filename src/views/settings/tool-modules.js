@@ -106,7 +106,7 @@ async function processQueue() {
                     try {
                         const bindings = await invoke('get_shortcut_bindings');
                         if (!Array.isArray(bindings)) throw new Error('无法读取快捷键配置');
-                        for (const binding of bindings.filter(item => item.target?.kind === 'tool' && item.target.toolId === toolId)) {
+                        for (const binding of bindings.filter(item => item.target?.kind === 'tool' && (item.target.toolId === toolId || (toolId === 'sticky-notes' && item.target.toolId === 'memo')))) {
                             await invoke('remove_shortcut_binding', { target: binding.target });
                         }
                     } catch (error) { warning = `旧快捷键已失效，但配置清理失败：${error}`; }

@@ -12,21 +12,36 @@ import { showToast } from '../../core/utils.js';
 import { showConfirmDialog } from './modal.js';
 import { mountShortcutBinding } from '../../core/shortcutBindingControl.js';
 import { mountSpaceSettingsPanel } from './space-settings-panel.js';
+import { launcherFallbackIcon } from '../../desktop-organizer/launcher-icons.js';
 import { applyGlassSettings } from '../../desktop-organizer/glass-material.js';
 import { getSpaceSettings, subscribeSpaceSettings } from '../../desktop-organizer/space-preferences.js';
 
 let initialized = false;
 
 const PRESENTATION_CHOICES = [
-    { value: 'classic', name: '分类侧栏', description: '右上角热区呼出，按分类快速访问文件', preview: 'classic' },
-    { value: 'space', name: '桌面空间', description: '快捷键呼出的横向玻璃文件面板', preview: 'space' }
+    { value: 'classic', name: '分类侧栏', description: '鼠标移到屏幕右上角，按分类浏览文件', preview: 'classic' },
+    { value: 'space', name: '桌面空间', description: '用快捷键呼出面板，固定、拖动和预览文件', preview: 'space' }
 ];
 
 function presentationPreview(type) {
-    return `<span class="desktop-presentation-preview desktop-presentation-preview--${type}" aria-hidden="true">
-        <span class="desktop-preview-clock">10:08</span>
-        <span class="desktop-preview-sidebar"><span></span><span></span><span></span><span></span><span></span></span>
-        <span class="desktop-preview-space${type === 'space' ? ' liquid-glass' : ''}" data-appearance="dark"><span class="desktop-preview-search"></span><span class="desktop-preview-files">${Array.from({ length: 8 }, () => '<i></i>').join('')}</span></span>
+    if (type === 'classic') {
+        const icons = ['history', 'file-text', 'image', 'video'];
+        return `<span class="desktop-presentation-preview desktop-presentation-preview--classic" aria-hidden="true">
+            <span class="desktop-preview-clock">10:08</span>
+            <span class="desktop-preview-sidebar">
+                <span class="desktop-preview-search"><i class="ri-search-line"></i></span>
+                ${icons.map(icon => `<span class="desktop-preview-row"><i class="ri-${icon}-line"></i></span>`).join('')}
+            </span>
+        </span>`;
+    }
+    const files = ['folder', 'document', 'image', 'program', 'audio', 'archive', 'video'];
+    return `<span class="desktop-presentation-preview desktop-presentation-preview--space" aria-hidden="true">
+        <span class="desktop-preview-space liquid-glass" data-appearance="dark">
+            <span class="desktop-preview-search"><i class="ri-search-line"></i></span>
+            <span class="desktop-preview-files">${files.map(category =>
+                `<span class="glass-icon-tile">${launcherFallbackIcon({ category, is_folder: category === 'folder' })}</span>`
+            ).join('')}</span>
+        </span>
     </span>`;
 }
 
@@ -126,7 +141,7 @@ export function initDesktopOrganizerPresentationSettings() {
                     preview?.animate?.([
                         { transform: 'scale(.975)', opacity: 0.82 },
                         { transform: 'scale(1)', opacity: 1 }
-                    ], { duration: 380, easing: 'cubic-bezier(.2,.75,.25,1)' });
+                    ], { duration: 220, easing: 'cubic-bezier(.23,1,.32,1)' });
                 }
             });
         }

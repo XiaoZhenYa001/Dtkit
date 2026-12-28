@@ -20,7 +20,9 @@ export const TOOL_CATEGORY_BADGES = Object.freeze({
 function readStoredFavorites() {
     try {
         const parsed = JSON.parse(localStorage.getItem('dtkit_favorites') || '[]');
-        return Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string' && item.length > 0) : [];
+        if (!Array.isArray(parsed)) return [];
+        return [...new Set(parsed.filter(item => typeof item === 'string' && item.length > 0)
+            .map(item => item === 'memo' ? 'sticky-notes' : item))];
     } catch {
         return [];
     }

@@ -29,11 +29,13 @@ impl ToolModuleManager {
         } else {
             ModuleConfig::default()
         };
-        let disabled = config
+        let mut disabled: HashSet<String> = config
             .disabled_tool_ids
             .into_iter()
             .filter(|id| is_supported_tool_id(id))
             .collect();
+        // Legacy launchers can still request "memo", governed by the unified module.
+        disabled.remove("memo");
         *self
             .0
             .write()
@@ -42,6 +44,11 @@ impl ToolModuleManager {
     }
 
     pub(crate) fn is_enabled(&self, tool_id: &str) -> bool {
+        let tool_id = if tool_id == "memo" {
+            "sticky-notes"
+        } else {
+            tool_id
+        };
         self.0
             .read()
             .map(|disabled| !disabled.contains(tool_id))
@@ -67,6 +74,11 @@ impl ToolModuleManager {
         if !is_supported_tool_id(tool_id) {
             return Err("不能管理未知工具模块".to_string());
         }
+        let tool_id = if tool_id == "memo" {
+            "sticky-notes"
+        } else {
+            tool_id
+        };
         let previous = self.disabled_ids();
         {
             let mut disabled = self

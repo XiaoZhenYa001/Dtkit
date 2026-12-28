@@ -22,6 +22,7 @@ export function describeShortcutTarget(target, toolNames = {}) {
         return '快捷动作';
     }
     const id = target?.toolId || '';
+    if (id === 'memo') return '随记 · 时间线';
     return toolNames[id] || id || '未知目标';
 }
 

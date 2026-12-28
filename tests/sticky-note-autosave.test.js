@@ -197,3 +197,23 @@ test('an unchanged note never writes, and disposing cancels deferred writes', as
     assert.equal(writes, 0);
     assert.equal(app.recoveries.at(-1).content, '稍后保存');
 });
+
+test('tracks tags and category edits and synchronizes external category changes safely', async () => {
+    const writes = [];
+    const controller = createNoteAutosave({
+        initialNote: { ...note(), tags: ['工作'], category: '待做' },
+        save: async draft => { writes.push(draft); return { ...draft, revision: draft.revision + 1 }; },
+        schedule: () => 1,
+        cancel: () => {}
+    });
+    controller.syncExternal({ category: '加急' });
+    assert.equal(controller.getState().draft.category, '加急');
+    assert.equal(controller.getState().dirty, false);
+    controller.edit({ tags: ['工作', '重点'], category: '日常' });
+    assert.equal(controller.getState().dirty, true);
+    await controller.flush();
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].tags, ['工作', '重点']);
+    assert.equal(writes[0].category, '日常');
+    assert.equal(controller.getState().status, 'saved');
+});

@@ -146,6 +146,9 @@ def test_workbench(context,base_url,errors):
     page,frame=main_editor(context,base_url,errors)
     assert not last_call(page,'start_screen_region_capture'),'Main editor should wait for an explicit capture'
     expect(frame.locator('#captureAgainLabel')).to_have_text('开始截图')
+    frame.locator('#captureEmptyLong').click()
+    expect(frame.locator('#captureLongDialog')).to_be_visible()
+    frame.locator('#captureLongCancel').click()
     original=image_fixture();upload(frame,original)
     first_asset=state(frame)['assetId'];assert first_asset
     upload(frame,b'not an image','invalid.txt','text/plain')
@@ -156,8 +159,37 @@ def test_workbench(context,base_url,errors):
     assert state(frame)['assetId']==first_asset
     upload(frame,original)
 
+    compare = frame.locator('#captureCompare')
+    expect(compare).to_be_disabled()
+    def pixels():
+        return frame.locator('#captureCanvas').evaluate('canvas=>canvas.toDataURL()')
+    original_pixels = pixels()
     mode(frame,'pen');drag_source(page,frame,(25,30),(110,45))
+    edited_pixels = pixels()
+    before_comparison = document(frame)
+    assert edited_pixels != original_pixels
+    compare.hover()
+    page.mouse.down()
+    expect(compare).to_have_attribute('aria-pressed','true')
+    assert pixels() == original_pixels and document(frame) == before_comparison
+    page.mouse.move(0, 0)
+    page.mouse.up()
+    expect(compare).to_have_attribute('aria-pressed','false')
+    assert pixels() == edited_pixels
+    compare.focus()
+    page.keyboard.down('Space')
+    assert pixels() == original_pixels
+    frame.evaluate("window.dispatchEvent(new Event('blur'))")
+    page.keyboard.up('Space')
+    assert pixels() == edited_pixels
     assert document(frame)['objects'][-1]['type']=='pen'
+    for tool in ('blur', 'redact'):
+        mode(frame,tool);drag_source(page,frame,(360,210),(520,300))
+        assert document(frame)['objects'][-1]['type'] == tool
+        expect(compare).to_be_disabled()
+        frame.locator('#captureUndo').click()
+        expect(compare).to_be_enabled()
+    mode(frame,'pen')
     expect(frame.locator('#captureUndo')).to_be_enabled()
     click_source(page,frame,130,35)
     assert len(document(frame)['objects'][-1]['points'])==1
@@ -208,6 +240,7 @@ def test_workbench(context,base_url,errors):
     assert [o['number'] for o in document(frame)['objects'] if o['type']=='step']==[1,2]
     mode(frame,'mosaic');drag_source(page,frame,(360,210),(520,300))
     mode(frame,'select');click_source(page,frame,400,250);set_input(frame,'#captureSize','8')
+    expect(compare).to_be_disabled()
     mosaic=document(frame)['objects'][-1];assert mosaic['type']=='mosaic' and mosaic['pixelSize']==24
     mode(frame,'redact');set_input(frame,'#captureColor','#1c1c1e');drag_source(page,frame,(40,245),(180,310))
     mode(frame,'select');click_source(page,frame,90,275)

@@ -85,8 +85,36 @@ function modeButton([mode, label, key]) {
 }
 
 /** Screenshot workspace markup; editing and lifecycle are managed by index.js. */
+function captureIllustration() {
+    return `<svg viewBox="0 0 210 140" class="capture-empty-mark" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="shotSky" x2="0" y2="1"><stop stop-color="#8fcbfa"/><stop offset="1" stop-color="#e2f7fd"/></linearGradient>
+          <linearGradient id="shotLand" x2="1" y2="1"><stop stop-color="#29b9a1"/><stop offset="1" stop-color="#087779"/></linearGradient>
+          <linearGradient id="shotPen" x2="1" y2="0"><stop stop-color="#fe954a"/><stop offset=".44" stop-color="#ffb455"/><stop offset="1" stop-color="#e86f3d"/></linearGradient>
+          <clipPath id="shotMask"><rect x="38" y="23" width="133" height="91" rx="13"/></clipPath>
+        </defs>
+        <rect x="33" y="19" width="142" height="99" rx="17" transform="rotate(-10 104 68)" fill="#94cbd7" stroke="#edfaff" stroke-width="2"/>
+        <rect x="32" y="17" width="145" height="103" rx="18" fill="#ffffff" stroke="#d3e6f6"/>
+        <g clip-path="url(#shotMask)">
+          <path d="M37 20h136v96H37z" fill="url(#shotSky)"/>
+          <circle cx="133" cy="47" r="13" fill="#fff4c1"/>
+          <path d="M35 86Q55 76 74 56T113 64T178 68V117H35Z" fill="#79b3cb"/>
+          <path d="M33 75Q57 50 93 79T180 64V118H33Z" fill="#7aded0"/>
+          <path d="M35 96C76 107 106 62 131 72S169 94 180 86V122H35Z" fill="url(#shotLand)"/>
+          <rect x="56" y="39" width="94" height="58" rx="3" stroke="white" stroke-dasharray="4 3" stroke-width="1.5"/>
+          <path d="M66 39H56v10m84-10h10v10M56 87v10h10m74 0h10V87" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+        <g transform="translate(190 42) rotate(39)">
+          <rect x="-9" width="18" height="82" rx="6" fill="url(#shotPen)"/>
+          <path d="M-9 14H9" stroke="#fff" stroke-width="5"/>
+          <path d="M-9 76H9L0 96Z" fill="#ffe0b9"/>
+          <path d="M-4 87H4L0 96Z" fill="#334754"/>
+        </g>
+    </svg>`;
+}
+
 export function template() {
-    return `<section class="capture-shell" aria-label="截图与标注工作台">
+    return `<section class="capture-shell" data-ready="false" aria-label="截图与标注工作台">
       <header class="capture-toolbar">
         <div class="capture-identity">
           <span class="capture-identity-mark">${icon('capture')}</span>
@@ -126,6 +154,10 @@ export function template() {
           <div class="capture-mode-group" role="group" aria-label="隐私聚焦与裁剪">${modes.slice(9).map(modeButton).join('')}</div>
         </div>
         <div class="capture-utilities">
+          <button id="captureCompare" class="capture-compare" type="button" aria-label="按住对比原图" aria-pressed="false" title="按住查看原图" disabled>
+            <svg class="capture-icon" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M12 2v20M8 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3M16 5h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-3M16 10l4-4m-4 10 5-5"/></svg>
+            <span>按住对比</span>
+          </button>
           <div class="capture-history" role="group" aria-label="编辑历史">
             <button id="captureUndo" class="capture-icon-button" type="button" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled>${icon('undo')}</button>
             <button id="captureRedo" class="capture-icon-button" type="button" title="重做 (Ctrl+Shift+Z)" aria-label="重做" disabled>${icon('redo')}</button>
@@ -240,18 +272,17 @@ export function template() {
             </div>
           </div>
           <div id="captureLoading" class="capture-loading" data-state="ready">
-            <div class="capture-empty-mark"><i class="ri-screenshot-2-line" aria-hidden="true"></i></div>
-            <strong>清晰表达，从一张截图开始</strong>
-            <span>截取屏幕，或拖入一张图片。<br>标注重点、打码模糊、渐变美化，一切本地完成。</span>
+            ${captureIllustration()}
+            <strong>拖入图片开始标注</strong>
+            <span>也可以按 Ctrl + V 粘贴剪贴板里的图片</span>
             <div class="capture-empty-actions">
-              <button class="capture-button capture-button--primary" type="button" data-action="capture">${icon('capture')}开始截图</button>
-              <button class="capture-button capture-button--glass" type="button" data-action="import">${icon('import')}导入图片</button>
+              <button id="captureEmptyLong" class="capture-button" type="button">${icon('long')}长截图</button>
             </div>
             <div id="captureRecentStrip" class="capture-recent-strip" hidden>
               <span class="capture-recent-title">最近编辑</span>
               <div id="captureRecentList" class="capture-recent-list" role="list"></div>
             </div>
-            <small>支持拖放与 Ctrl+V 粘贴 · 图像全程在本地处理</small>
+            <small>支持 PNG、JPG、WebP、GIF 和 BMP</small>
           </div>
           <div class="capture-drop-hint" aria-hidden="true">${icon('import')}松开以导入图片</div>
         </div>
@@ -289,7 +320,7 @@ export function template() {
         <form method="dialog">
           <header>
             <span class="capture-dialog-mark">${icon('long')}</span>
-            <div><h3 id="captureLongTitle">把整页，收进一张图。</h3><p>选择固定范围，再按需要滚动拼接。</p></div>
+            <div><h3 id="captureLongTitle">长截图</h3><p>选择固定范围，再按需要滚动拼接。</p></div>
           </header>
           <div class="capture-long-directions" role="group" aria-label="拼接方向">
             <button class="is-active" data-long-direction="vertical" type="button" aria-pressed="true">${icon('long')}<strong>纵向拼接</strong><span>网页、聊天记录</span></button>
@@ -310,7 +341,7 @@ export function template() {
         <form method="dialog">
           <header>
             <span class="capture-dialog-mark">${icon('help')}</span>
-            <div><h3 id="captureHelpTitle">让操作，跟上想法。</h3><p>常用快捷键与标注技巧</p></div>
+            <div><h3 id="captureHelpTitle">快捷键与标注技巧</h3><p>按住「对比」查看标注前的画面。含马赛克、模糊或遮挡时不可用。</p></div>
             <button class="capture-icon-button capture-dialog-close" value="close" aria-label="关闭使用提示" title="关闭">${icon('close')}</button>
           </header>
           <div class="capture-help-tools">${modes.map(([mode, label, key]) => `<span>${icon(mode)}${label}<kbd>${key}</kbd></span>`).join('')}</div>

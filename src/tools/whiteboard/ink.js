@@ -10,6 +10,7 @@ function dot(context, value, width) {
 export function drawStroke(context, stroke) {
     const points = stroke.points; if (!points.length) return;
     context.save(); applyStrokeStyle(context, stroke, stroke.tool === 'highlighter' ? 0.28 : 1);
+    if (stroke.tool === 'highlighter') context.globalCompositeOperation = 'multiply';
     if (points.length === 1) dot(context, points[0], stroke.width);
     else {
         context.beginPath(); context.moveTo(points[0][0], points[0][1]);

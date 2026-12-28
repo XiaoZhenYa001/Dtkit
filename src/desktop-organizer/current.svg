@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="swell" x1=".18" y1=".3" x2=".96" y2=".6">
+      <stop stop-color="#bcf9ff" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#72d9ff" stop-opacity=".28"/>
+      <stop offset=".77" stop-color="#5194ff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#8386ff" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2=".1">
+      <stop offset=".27" stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".67" stop-color="#fff" stop-opacity=".93"/>
+      <stop offset=".94" stop-color="#edffff" stop-opacity=".21"/>
+    </linearGradient>
+    <linearGradient id="fade" x2="0" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="crop"><rect width="640" height="200" fill="url(#fade)"/></mask>
+  </defs>
+  <g mask="url(#crop)">
+    <path d="M0 115C218-21 297 150 489 20Q580-40 655-24V220H0" fill="url(#swell)" stroke="url(#rim)" stroke-width="2"/>
+    <path d="M0 135C221 31 288 137 473 30Q579-31 674 14V220H0" fill="url(#swell)" opacity=".55"/>
+    <path d="M-1 106C270-17 326 163 530 50C565 31 627 18 664 26V209H0" fill="url(#swell)" stroke="url(#rim)" stroke-width="1.5"/>
+    <path d="M153 156C395 196 360 10 662 67V212H153" fill="url(#rim)" opacity=".7"/>
+    <path d="M-1 161C230 22 360 223 530 82Q600 26 668 48V220H0" fill="url(#rim)" opacity=".72"/>
+  </g>
+</svg>

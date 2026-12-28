@@ -1,30 +1,34 @@
-/* The same static finish overlays the live Windows backdrop and the settings previews. */
+/* The same finish overlays the live Windows backdrop and the settings previews. */
 .liquid-glass {
     --glass-radius: 28px;
     --glass-opacity: .68;
     --glass-blur: 30px;
-    --glass-top: 75 87 94;
-    --glass-body: 36 46 53;
-    --glass-bottom: 20 28 33;
-    --glass-rim: 219 235 240;
+    --glass-top: 65 90 121;
+    --glass-body: 33 45 62;
+    --glass-bottom: 14 25 43;
+    --glass-rim: 207 237 255;
     --glass-shade: 5 14 20;
     border: 0;
     border-radius: var(--glass-radius);
     isolation: isolate;
     overflow: hidden;
-    background: linear-gradient(155deg,
-        rgb(var(--glass-top) / calc(var(--glass-opacity) * .56)),
-        rgb(var(--glass-body) / calc(var(--glass-opacity) * .39)) 43%,
-        rgb(var(--glass-bottom) / calc(var(--glass-opacity) * .53)));
-    backdrop-filter: blur(18px) saturate(108%);
-    box-shadow: inset 0 1px 0 rgb(var(--glass-rim) / .19),
-        inset 0 -1px 1px rgb(var(--glass-shade) / .26);
+    background:
+        radial-gradient(ellipse 20% 8% at 0 0, #ffffff16, transparent),
+        radial-gradient(ellipse 24% 9% at 100% 100%, #d9edff1f, transparent),
+        linear-gradient(155deg,
+        rgb(var(--glass-top) / calc(var(--glass-opacity) * .32)),
+        rgb(var(--glass-body) / calc(var(--glass-opacity) * .21)) 43%,
+        rgb(var(--glass-bottom) / calc(var(--glass-opacity) * .29)));
+    backdrop-filter: blur(8px) saturate(118%);
+    box-shadow: inset 0 2px 2px #ffffff30, inset 0 -1px 2px #ffffff26,
+        inset 0 0 5px 1px rgb(var(--glass-shade) / .20),
+        inset 0 0 12px 2px rgb(var(--glass-rim) / .08);
 }
 :root[data-appearance=light] .liquid-glass,
 [data-appearance=light] .liquid-glass,.liquid-glass[data-appearance=light] {
-    --glass-top: 248 251 250;
-    --glass-body: 225 235 235;
-    --glass-bottom: 211 223 226;
+    --glass-top: 246 252 255;
+    --glass-body: 224 235 246;
+    --glass-bottom: 195 214 241;
     --glass-rim: 255 255 255;
     --glass-shade: 48 66 74;
 }
@@ -38,16 +42,18 @@
 /* A fine bevel follows the contour. Keep the central reading surface clear. */
 .liquid-glass::before {
     padding: 1px;
-    background: linear-gradient(147deg, rgb(var(--glass-rim) / .55),
-        rgb(var(--glass-rim) / .13) 32%, rgb(var(--glass-shade) / .22) 65%,
-        rgb(var(--glass-rim) / .29));
+    background: linear-gradient(145deg, #fff 0%, rgb(var(--glass-rim) / .47) 16%,
+        rgb(var(--glass-rim) / .12) 38%, rgb(var(--glass-shade) / .16) 60%,
+        rgb(var(--glass-rim) / .32) 81%, #fff8 100%);
     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     mask-composite: exclude;
 }
 .liquid-glass::after {
     inset: 1px;
-    background: linear-gradient(169deg, rgb(var(--glass-rim) / .08), transparent 23%, transparent 80%, rgb(var(--glass-shade) / .07));
-    filter: blur(calc(var(--glass-blur) * .25));
+    background:
+        radial-gradient(ellipse 44% 6px at 16% 0, #ffffff12, transparent),
+        radial-gradient(ellipse 48% 10px at 90% 100%, #c8eaff30, transparent);
+    filter: blur(calc(var(--glass-blur) * .14));
 }
 :root[data-native-backdrop=unavailable] .liquid-glass {
     background: rgb(var(--glass-bottom) / .96);
@@ -60,4 +66,25 @@
 @media (forced-colors: active) {
     .liquid-glass { background: Canvas; color: CanvasText; outline: 1px solid CanvasText; box-shadow: none; backdrop-filter: none }
     .liquid-glass::before,.liquid-glass::after { display: none }
+}
+
+/* Light only the hit control. No shared moving selection or dark hover plate. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    [data-lens-hit] { position: relative; isolation: isolate; }
+    [data-lens-hit]::before {
+        content: "";
+        position: absolute;
+        pointer-events: none;
+        inset: 0;
+        z-index: -1;
+        border-radius: inherit;
+        background:
+            radial-gradient(75px 2px at var(--lens-x,50%) 1px, #ffffff85, transparent),
+            radial-gradient(80px 2px at var(--lens-x,50%) 100%, #d9f7ff38, transparent),
+            linear-gradient(155deg, #ffffff24, #ffffff0c 67%, #ffffff19);
+        box-shadow: inset 0 0 0 1px #ffffff35, inset 0 1px 1px #ffffff33;
+    }
+    :is([data-ink=light],[data-preview-ink=light])[data-lens-hit]::before {
+        box-shadow: inset 0 0 0 1px #ffffff9c, inset 0 -1px 2px #36639622, 0 2px 6px #1029590c;
+    }
 }

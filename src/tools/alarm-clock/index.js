@@ -4,10 +4,12 @@ import { mountSegmentedControl, transitionLayout } from '../../core/toolMotion.j
 import { registerTool } from '../toolRegistry.js';
 import { showToast } from '../../core/utils.js';
 import { getAlarmTemplate } from './template.js';
+import { createAlarmTask } from './taskFactory.js';
 import { AlarmFormController } from './formController.js';
 import { filterAlarmTasks, formatAlarmDuration, getAlarmScheduleLabel,
     renderAlarmTaskList, updateAlarmTaskCountdowns } from './taskListView.js';
 import { AlarmAudioManager } from './audioManager.js';
+import { syncAlarmAudioPreviewState } from './actionConfigView.js';
 import { pauseAlarmTask, restartCountdownTask, resumeAlarmTask, toggleAlarmTask } from './taskState.js';
 import { ALARM_DATA_CHANGED_EVENT, ALARM_STORAGE_KEY, readAlarmData,
     reorderAlarmTasks, updateAlarmData } from '../../core/alarmStore.js';
@@ -44,7 +46,12 @@ async function init() {
     alarmState.form = new AlarmFormController(root, {
         signal: controller.signal, onSave: saveFormTask,
         loadAudioFiles: () => audioManager.loadAvailableFiles(),
+        getPreviewPath: () => audioManager.previewPath,
         onPreview: async path => {
+            if (audioManager.previewPath && audioManager.previewPath === path) {
+                audioManager.stopPreview();
+                return;
+            }
             try { await audioManager.preview(path); }
             catch { showToast('预览播放失败，请检查音频文件', 'error'); }
         },
@@ -69,10 +76,26 @@ async function init() {
             }
         }
     });
+    audioManager.setPreviewListener(path => syncAlarmAudioPreviewState(root, path));
     root.querySelectorAll('[data-filter]').forEach(button => {
         button.addEventListener('click', () => {
             setFilter(button.dataset.filter);
             renderTaskList();
+        }, { signal: controller.signal });
+    });
+    const instant = root.querySelectorAll('[data-instant-minutes]');
+    instant.forEach(button => {
+        button.addEventListener('click', async event => {
+            if (event.detail > 1 || button.disabled) return;
+            const minutes = Number(button.dataset.instantMinutes);
+            const { task, error } = createAlarmTask({
+                name: minutes + ' 分钟倒计时', type: 'countdown', action: 'notify', minutes
+            });
+            if (error) return showToast(error, 'error');
+            // Keep the form draft intact, including any reminder being edited.
+            instant.forEach(item => { item.disabled = true; });
+            try { await saveFormTask(task); }
+            finally { instant.forEach(item => { item.disabled = false; }); }
         }, { signal: controller.signal });
     });
     root.querySelector('#stopAllAlarmsBtn').addEventListener('click', () => {
@@ -112,8 +135,10 @@ async function saveFormTask(task, editingId) {
     } });
     if (saved) {
         if (editingId) stopTask(editingId);
-        setFilter('all');
-        renderTaskList();
+        if (alarmState.filter !== 'all') {
+            setFilter('all');
+            renderTaskList();
+        }
         showToast(editingId ? '提醒已更新' : '提醒已创建', 'success');
     }
     return saved;
@@ -197,13 +222,15 @@ function renderTaskList() {
     const paused = alarmState.tasks.filter(task => task.enabled && task.paused).length;
     setText('alarmTaskSummary', alarmState.tasks.length
         ? '共 ' + alarmState.tasks.length + ' 个提醒' + (paused ? ' · ' + paused + ' 个已暂停' : '')
-        : '还没有提醒，开始安排吧。');
+        : '');
+    const footnote = document.querySelector('.alarm-list-footnote');
+    if (footnote) footnote.hidden = tasks.length < 2 || alarmState.filter !== 'all';
     transitionLayout(panel, () => renderAlarmTaskList(panel, tasks, {
         getCountdown: getTaskCountdown, onPause: pauseTask, onResume: resumeTask,
         onToggle: toggleTask, onDelete: deleteTask,
         onEdit: task => { void alarmState.form?.edit(task); },
         onCreate: () => {
-            alarmState.form?.reset();
+            if (alarmState.form?.editingId) alarmState.form.reset();
             document.getElementById('alarmTaskName')?.focus();
         },
         onRestart: task => saveTasks({ mutate: tasks => Boolean(restartCountdownTask(tasks, task.id)) }),
@@ -227,6 +254,10 @@ function updateStats() {
     setText('activeTaskCount', alarmState.tasks.filter(task => task.enabled && !task.paused).length);
     setText('completedTodayCount', alarmState.completedDate === now.toDateString() ? alarmState.completedToday : 0);
     setText('alarmCurrentTime', clockFormat.format(now));
+    const minutes = now.getMinutes() + now.getSeconds() / 60;
+    document.getElementById('alarmHourHand')?.setAttribute('transform', `rotate(${now.getHours() * 30 + minutes / 2})`);
+    document.getElementById('alarmMinuteHand')?.setAttribute('transform', `rotate(${minutes * 6})`);
+    document.getElementById('alarmSecondHand')?.setAttribute('transform', `rotate(${now.getSeconds() * 6})`);
     setText('alarmCurrentDate', dateFormat.format(now));
     updateNextAlarmCountdown(now.getTime());
 }
@@ -238,10 +269,10 @@ function updateNextAlarmCountdown(now = Date.now()) {
         if (seconds < remaining) { next = task; remaining = seconds; }
     }
     setText('nextAlarmCountdown', next ? formatAlarmDuration(remaining) : '--:--:--');
-    setText('nextAlarmName', next ? next.name : '留一点时间，给重要的事。');
+    setText('nextAlarmName', next ? next.name : '暂无进行中的提醒');
     setText('nextAlarmDetail', next
         ? dueFormat.format(new Date(now + remaining * 1000)) + ' 提醒 · ' + getAlarmScheduleLabel(next)
-        : '创建一个提醒，从容安排接下来的时间。');
+        : '创建提醒或选择一键计时');
     document.querySelector('.alarm-next-card')?.classList.toggle('has-upcoming', Boolean(next));
 }
 
@@ -339,6 +370,7 @@ function destroy() {
     alarmState.abortController?.abort();
     alarmState.abortController = null;
     alarmState.form = null;
+    audioManager.setPreviewListener(null);
     audioManager.suspend();
 }
 
